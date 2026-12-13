@@ -1,0 +1,6 @@
+{
+  "name": "Iron Ring Championship",
+  "description": "A 2D side-view arcade fighting game featuring Boxer and Karate classes, unique abilities, timed counters, AI difficulty levels, and dramatic special moves.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
