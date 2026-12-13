@@ -9,7 +9,7 @@ const CONTROL_ROWS = [
   { key: 'A / Left Arrow', action: 'Move Left' },
   { key: 'S', action: 'Crouch' },
   { key: 'D / Right Arrow', action: 'Move Right' },
-  { key: 'E / Down Arrow', action: 'Block Incoming Attacks' },
+  { key: 'F / Down Arrow', action: 'Block Incoming Attacks' },
   { key: 'Q / Left Mouse Click', action: 'Normal Attack' },
   { key: '1 / 2 / 3', action: 'Class Abilities 1, 2, 3' },
   { key: '4', action: 'Special Ability' },
@@ -67,26 +67,26 @@ export function HowToPlayModal({ onClose }: HowToPlayModalProps) {
                 Health &amp; Victory
               </h3>
               <p>
-                Both fighters begin with 250 HP. Reduce your opponent to 0 HP or hold the higher health total when the match timer expires.
+                Both fighters begin with 250 HP (1000 HP vs 100 HP if Sky Assassin is in the match). Reduce your opponent to 0 HP or hold the higher health total when the match timer expires. Quick Punch (<strong className="text-white">Q / Click</strong>) applies a 0.5s stun (preserving longer ability stuns), and every 4th quick punch deals +4 extra damage and throws the opponent half the arena away.
               </p>
             </div>
 
             <div>
               <h3 className="text-sm font-semibold text-white mb-1">
-                Blocking &amp; Cooldowns
+                Blocking &amp; Shield Decay
               </h3>
               <p>
-                Hold <strong className="text-white">E</strong> or{' '}
-                <strong className="text-white">Down Arrow</strong> to block incoming normal attacks completely. Heavy class abilities chip through guard and timed counters break defenses. Every ability enters its cooldown timer after use.
+                Hold <strong className="text-white">F</strong> or{' '}
+                <strong className="text-white">Down Arrow</strong> to block normal attacks completely (heavy abilities chip through). Holding block drains your shield over 5 seconds until it breaks; releasing block repairs it over 20 seconds total. Punches and standard abilities do not drain your shield, but blocking a Special Ability permanently shatters your block for the rest of the round.
               </p>
             </div>
 
             <div>
               <h3 className="text-sm font-semibold text-white mb-1">
-                Timed Counterattacks (Key 3)
+                Counters, Grapples &amp; Flow (Key 3)
               </h3>
               <p>
-                Activate Ability 3 right as an opponent&apos;s strike is about to connect. Timing it correctly dodges the strike and triggers an automatic counterattack (30 HP for Boxer, 15 HP for Karate). Activating too early or late fails and starts the cooldown.
+                For Boxer and Karate, activate Ability 3 right as an attack lands to dodge and counter (30 HP for Boxer, 15 HP for Karate). For Wrestler, Key 3 triggers <strong className="text-blue-400">Hold Off</strong>. For Bone Breaker, Key 3 triggers <strong className="text-slate-200">Flow</strong> (+30% Flow, faster speed, 2s black aura &amp; i-frames). For Sky Assassin, Key 3 triggers <strong className="text-purple-400">Sky Teleport</strong> high into midair to fuel 10-100 height-scaled Quick Punches.
               </p>
             </div>
 
@@ -95,8 +95,12 @@ export function HowToPlayModal({ onClose }: HowToPlayModalProps) {
                 Special Abilities (Key 4)
               </h3>
               <p>
-                <strong className="text-red-400">Boxer — Knockout:</strong> 50 HP shockwave hook that launches the rival out of the ring into an uppercut return.{' '}
-                <strong className="text-emerald-400">Karate — Enragement:</strong> 10s aura granting 3x damage, 2x movement speed, and faster attacks.
+                Special abilities begin each match on a 10-second cooldown.{' '}
+                <strong className="text-red-400">Boxer — Knockout:</strong> 50 HP shockwave hook launching the rival out of the ring.{' '}
+                <strong className="text-emerald-400">Karate — Enragement:</strong> 10s aura granting 3x damage and 2x speed.{' '}
+                <strong className="text-blue-400">Wrestler — Final Execution:</strong> 100 HP aerial finisher (floored rival only).{' '}
+                <strong className="text-slate-200">Bone Breaker — Sinister Judgement:</strong> 115 HP face punch, ricochet &amp; cloud-roof slam (100% Flow only; inflicts Broken Skull + 10s stun).{' '}
+                <strong className="text-purple-400">Sky Assassin — Sneakish Dagger:</strong> Instant dagger dealing 5 damage every 1 second, capped at 100 total damage.
               </p>
             </div>
           </div>

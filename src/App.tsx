@@ -12,8 +12,10 @@ import {
   AbilitySlot,
   AudioSettings,
   Difficulty,
+  DummyBehavior,
   FighterClass,
   FighterInput,
+  GameMode,
   HudSnapshot,
   ScreenView,
 } from './game/types';
@@ -29,9 +31,11 @@ export default function App() {
   const [screen, setScreen] = useState<ScreenView>('MAIN_MENU');
   const [showSettingsOverlay, setShowSettingsOverlay] = useState(false);
 
+  const [mode, setMode] = useState<GameMode>('versus');
   const [p1Class, setP1Class] = useState<FighterClass>('boxer');
   const [p2Class, setP2Class] = useState<FighterClass>('karate');
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
+  const [dummyBehavior, setDummyBehavior] = useState<DummyBehavior>('idle');
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
     try {
@@ -87,10 +91,25 @@ export default function App() {
     }
   }, []);
 
-  const handleSelectP1 = useCallback((cls: FighterClass) => {
-    setP1Class(cls);
-    setP2Class(cls === 'boxer' ? 'karate' : 'boxer');
-  }, []);
+  const handleSelectP1 = useCallback(
+    (cls: FighterClass) => {
+      setP1Class(cls);
+      if (cls === p2Class) {
+        setP2Class(
+          cls === 'boxer'
+            ? 'karate'
+            : cls === 'karate'
+            ? 'wrestler'
+            : cls === 'wrestler'
+            ? 'bone_breaker'
+            : cls === 'bone_breaker'
+            ? 'sky_assassin'
+            : 'boxer'
+        );
+      }
+    },
+    [p2Class]
+  );
 
   const handleStartFight = useCallback(() => {
     queuedRef.current = {
@@ -102,24 +121,71 @@ export default function App() {
       dodge: false,
     };
     audioEngine.startMusic();
-    engineRef.current.startMatch(p1Class, p2Class, difficulty);
+    if (mode === 'practice') {
+      engineRef.current.startPractice(p1Class, p2Class, dummyBehavior);
+    } else {
+      engineRef.current.startMatch(p1Class, p2Class, difficulty, mode);
+    }
     setScreen('COMBAT');
     setShowSettingsOverlay(false);
     setHud(engineRef.current.getHudSnapshot());
-  }, [p1Class, p2Class, difficulty]);
+  }, [mode, p1Class, p2Class, difficulty, dummyBehavior]);
+
+  const clearHeldInputs = useCallback(() => {
+    keysRef.current.clear();
+    queuedRef.current = {
+      normalAttack: false,
+      ability1: false,
+      ability2: false,
+      ability3: false,
+      special: false,
+      dodge: false,
+    };
+  }, []);
 
   const handleReturnMainMenu = useCallback(() => {
+    clearHeldInputs();
     engineRef.current.startDemoMode();
     setShowSettingsOverlay(false);
     setScreen('MAIN_MENU');
+    setHud(engineRef.current.getHudSnapshot());
+  }, [clearHeldInputs]);
+
+  const handleReturnSetup = useCallback(() => {
+    clearHeldInputs();
+    engineRef.current.startDemoMode();
+    setShowSettingsOverlay(false);
+    setScreen('SETUP');
+    setHud(engineRef.current.getHudSnapshot());
+  }, [clearHeldInputs]);
+
+  const handleChangeDummyBehavior = useCallback((b: DummyBehavior) => {
+    setDummyBehavior(b);
+    engineRef.current.setDummyBehavior(b);
+    setHud(engineRef.current.getHudSnapshot());
+  }, []);
+
+  const handleToggleInstantCooldowns = useCallback(() => {
+    engineRef.current.setInstantCooldowns(!engineRef.current.instantCooldowns);
+    setHud(engineRef.current.getHudSnapshot());
+  }, []);
+
+  const handleResetPracticeCooldowns = useCallback(() => {
+    engineRef.current.resetPracticeCooldowns();
+    setHud(engineRef.current.getHudSnapshot());
+  }, []);
+
+  const handleResetPracticeDummy = useCallback(() => {
+    engineRef.current.resetPracticeDummy();
     setHud(engineRef.current.getHudSnapshot());
   }, []);
 
   const handleTogglePause = useCallback(() => {
     if (screen !== 'COMBAT') return;
+    clearHeldInputs();
     engineRef.current.togglePause();
     setHud(engineRef.current.getHudSnapshot());
-  }, [screen]);
+  }, [screen, clearHeldInputs]);
 
   const handleTriggerAbility = useCallback((slot: AbilitySlot) => {
     if (engineRef.current.phase !== 'FIGHTING') return;
@@ -130,17 +196,33 @@ export default function App() {
     else if (slot === 'special') queuedRef.current.special = true;
   }, []);
 
-  // Keyboard Listeners (WASD, Arrows, E, 1/2/3/4, Shift/Space, Escape)
+  const handleSkipReplay = useCallback(() => {
+    if (engineRef.current.phase !== 'KO_REPLAY') return;
+    engineRef.current.skipKoReplay();
+    setHud(engineRef.current.getHudSnapshot());
+  }, []);
+
+  // Keyboard Listeners (WASD, Arrows, F, Q, 1/2/3/4, Shift/Space, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const code = e.code;
 
-      if (code === 'Escape') {
+      if (screen === 'COMBAT' && engineRef.current.phase === 'KO_REPLAY') {
+        if (code === 'Space' || code === 'Enter' || code === 'Escape') {
+          e.preventDefault();
+          engineRef.current.skipKoReplay();
+          setHud(engineRef.current.getHudSnapshot());
+        }
+        return;
+      }
+
+      if (code === 'Escape' || (code === 'KeyP' && !e.repeat && screen === 'COMBAT')) {
         if (showSettingsOverlay) {
           setShowSettingsOverlay(false);
           return;
         }
         if (screen === 'COMBAT') {
+          clearHeldInputs();
           engineRef.current.togglePause();
           setHud(engineRef.current.getHudSnapshot());
         } else if (screen === 'HOW_TO_PLAY' || screen === 'SETTINGS') {
@@ -168,6 +250,15 @@ export default function App() {
         if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'Space') {
           queuedRef.current.dodge = true;
         }
+        if (engineRef.current.mode === 'practice') {
+          if (code === 'KeyR') {
+            engineRef.current.resetPracticeDummy();
+            setHud(engineRef.current.getHudSnapshot());
+          } else if (code === 'KeyC') {
+            engineRef.current.resetPracticeCooldowns();
+            setHud(engineRef.current.getHudSnapshot());
+          }
+        }
       }
 
       keysRef.current.add(code);
@@ -189,7 +280,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, showSettingsOverlay]);
+  }, [screen, showSettingsOverlay, clearHeldInputs]);
 
   // Main 60fps 2D Canvas Game & Background Loop
   useEffect(() => {
@@ -222,7 +313,7 @@ export default function App() {
           right: keys.has('KeyD') || keys.has('ArrowRight'),
           jump: keys.has('KeyW') || keys.has('ArrowUp'),
           crouch: keys.has('KeyS'),
-          block: keys.has('KeyE') || keys.has('ArrowDown'),
+          block: keys.has('KeyF') || keys.has('ArrowDown'),
           normalAttack: queuedRef.current.normalAttack,
           ability1: queuedRef.current.ability1,
           ability2: queuedRef.current.ability2,
@@ -268,7 +359,13 @@ export default function App() {
 
   const handleCanvasMouseDown = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
-      if (screen !== 'COMBAT' || engineRef.current.phase !== 'FIGHTING') return;
+      if (screen !== 'COMBAT') return;
+      if (engineRef.current.phase === 'KO_REPLAY') {
+        engineRef.current.skipKoReplay();
+        setHud(engineRef.current.getHudSnapshot());
+        return;
+      }
+      if (engineRef.current.phase !== 'FIGHTING') return;
       if (e.button === 0) {
         audioEngine.startMusic();
         queuedRef.current.normalAttack = true;
@@ -293,6 +390,12 @@ export default function App() {
         <MainMenu
           onPlay={() => {
             audioEngine.startMusic();
+            setMode('versus');
+            setScreen('SETUP');
+          }}
+          onPractice={() => {
+            audioEngine.startMusic();
+            setMode('practice');
             setScreen('SETUP');
           }}
           onHowToPlay={() => setScreen('HOW_TO_PLAY')}
@@ -314,12 +417,16 @@ export default function App() {
 
       {screen === 'SETUP' && (
         <SetupScreen
+          mode={mode}
           p1Class={p1Class}
           p2Class={p2Class}
           difficulty={difficulty}
+          dummyBehavior={dummyBehavior}
+          onSelectMode={setMode}
           onSelectP1={handleSelectP1}
           onSelectP2={setP2Class}
           onSelectDifficulty={setDifficulty}
+          onSelectDummyBehavior={setDummyBehavior}
           onBack={() => setScreen('MAIN_MENU')}
           onStartFight={handleStartFight}
         />
@@ -333,7 +440,13 @@ export default function App() {
             muted={audioSettings.muted}
             onToggleMute={() => updateSettings({ muted: !audioSettings.muted })}
             onPause={handleTogglePause}
+            onLeave={handleReturnMainMenu}
             onTriggerAbility={handleTriggerAbility}
+            onSkipReplay={handleSkipReplay}
+            onSetDummyBehavior={handleChangeDummyBehavior}
+            onToggleInstantCooldowns={handleToggleInstantCooldowns}
+            onResetCooldowns={handleResetPracticeCooldowns}
+            onResetDummy={handleResetPracticeDummy}
           />
 
           {(hud.phase === 'PAUSED' || hud.phase === 'FINISHED') && (
@@ -342,6 +455,7 @@ export default function App() {
               difficulty={difficulty}
               onResume={handleTogglePause}
               onRematch={handleStartFight}
+              onChangeSetup={handleReturnSetup}
               onOpenSettings={() => setShowSettingsOverlay(true)}
               onMainMenu={handleReturnMainMenu}
             />

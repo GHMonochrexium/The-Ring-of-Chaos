@@ -21,6 +21,12 @@ export function ClassPortrait({
         className={`flex items-center justify-center bg-gradient-to-br ${
           fighterClass === 'boxer'
             ? 'from-red-950 via-slate-900 to-amber-950/60'
+            : fighterClass === 'wrestler'
+            ? 'from-blue-950 via-slate-900 to-slate-950'
+            : fighterClass === 'bone_breaker'
+            ? 'from-slate-950 via-zinc-900 to-slate-900'
+            : fighterClass === 'sky_assassin'
+            ? 'from-purple-950 via-slate-900 to-slate-950'
             : 'from-emerald-950 via-slate-900 to-slate-950'
         } text-slate-200 ${className}`}
       >

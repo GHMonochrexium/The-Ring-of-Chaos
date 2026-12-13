@@ -1,10 +1,14 @@
-export type FighterClass = 'boxer' | 'karate';
+export type FighterClass = 'boxer' | 'karate' | 'wrestler' | 'bone_breaker' | 'sky_assassin';
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
+export type GameMode = 'versus' | 'practice' | 'ffa';
+
+export type DummyBehavior = 'idle' | 'blocking' | 'attacking';
+
 export type ScreenView = 'MAIN_MENU' | 'HOW_TO_PLAY' | 'SETTINGS' | 'SETUP' | 'COMBAT';
 
-export type MatchPhase = 'INTRO' | 'FIGHTING' | 'PAUSED' | 'FINISHED';
+export type MatchPhase = 'INTRO' | 'FIGHTING' | 'PAUSED' | 'KO_REPLAY' | 'FINISHED';
 
 export type AnimState =
   | 'IDLE'
@@ -53,6 +57,9 @@ export interface ClassDefinition {
 export const ARENA_BG_URL = '/src/assets/images/boxing_arena_stage_1797169047428.jpg';
 
 export const MAX_HP = 250;
+export const MAX_SHIELD = 100;
+export const SHIELD_DECAY_PER_SEC = 20; // 5 seconds from full shield to break
+export const SHIELD_REPAIR_PER_SEC = 5; // 20 seconds total to fully repair
 export const STAGE_WIDTH = 1440;
 export const ARENA_LEFT_BOUND = 230;
 export const ARENA_RIGHT_BOUND = 1210;
@@ -77,7 +84,8 @@ export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
         name: 'Quick Punch',
         cooldown: 0.36,
         damageText: '10 HP',
-        description: 'Fast boxing jab/cross strike with brief recovery.',
+        effectBadge: '0.5s Stun',
+        description: 'Fast boxing jab/cross with 0.5s stun. Every 4th hit deals +4 damage and throws rival half the arena away.',
       },
       {
         slot: 'ability1',
@@ -133,7 +141,8 @@ export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
         name: 'Karate Strike',
         cooldown: 0.34,
         damageText: '6 HP',
-        description: 'Crisp martial arts palm punch or snap kick.',
+        effectBadge: '0.5s Stun',
+        description: 'Crisp martial arts palm punch or snap kick with 0.5s stun. Every 4th hit deals +4 damage and throws rival half the arena away.',
       },
       {
         slot: 'ability1',
@@ -169,6 +178,182 @@ export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
         damageText: '3x Damage',
         effectBadge: '10s Aura',
         description: '3x damage on attacks & abilities, 2x movement speed, faster attacks, glowing 2D aura.',
+      },
+    ],
+  },
+  wrestler: {
+    id: 'wrestler',
+    name: 'Wrestler',
+    title: 'Heavyweight Grappler',
+    styleSummary: 'Blue powerhouse grappler with 5s floor slams, headlocks, tornado launches, and Final Execution.',
+    accentHex: '#3B82F6',
+    portraitUrl: '/src/assets/images/class_wrestler_art_1797173451016.jpg',
+    walkSpeed: 295,
+    backSpeed: 245,
+    jumpVelocity: 675,
+    abilities: [
+      {
+        slot: 'normal',
+        keyLabel: 'Q',
+        name: 'Quick Punch',
+        cooldown: 0.36,
+        damageText: '2 HP',
+        effectBadge: '0.5s Stun',
+        description: 'Fast grappling jab with 0.5s stun. Every 4th hit deals +4 damage and throws rival half the arena away.',
+      },
+      {
+        slot: 'ability1',
+        keyLabel: '1',
+        name: 'Flooring Skydive',
+        cooldown: 10,
+        damageText: '20 HP',
+        effectBadge: '5s Floor Stun',
+        description: 'Grab and slam opponent horizontally onto the floor, stunning them for 5 seconds.',
+      },
+      {
+        slot: 'ability2',
+        keyLabel: '2',
+        name: 'Hypnotising Headlock',
+        cooldown: 15,
+        damageText: '10 HP',
+        effectBadge: '3s+2s Stun',
+        description: 'Hold in a 3s headlock, then hurl across the arena for a 2s stun.',
+      },
+      {
+        slot: 'ability3',
+        keyLabel: '3',
+        name: 'Hold Off',
+        cooldown: 15,
+        damageText: '25 HP',
+        effectBadge: '2s Stun',
+        description: 'Hold head 2s, tornado-spin, launch out of ring, and crash down with a groundslam.',
+      },
+      {
+        slot: 'special',
+        keyLabel: '4',
+        name: 'Final Execution',
+        cooldown: 30,
+        damageText: '100 HP',
+        effectBadge: 'Floored Only',
+        description: 'Only while opponent is floored: 5 punches, throw, midair teleport barrage, slam, and axe kick.',
+      },
+    ],
+  },
+  bone_breaker: {
+    id: 'bone_breaker',
+    name: 'Bone Breaker',
+    title: 'Shadow Breaker',
+    styleSummary:
+      'Black stickman with white eyes. Builds Flow for speed & Sinister Judgement while crippling limbs and skulls.',
+    accentHex: '#94A3B8',
+    portraitUrl: '/src/assets/images/class_bone_breaker_art_1797176966399.jpg',
+    walkSpeed: 310,
+    backSpeed: 260,
+    jumpVelocity: 700,
+    abilities: [
+      {
+        slot: 'normal',
+        keyLabel: 'Q',
+        name: 'Quick Punch',
+        cooldown: 0.35,
+        damageText: '4 HP',
+        effectBadge: '0.5s Stun',
+        description: 'Fast shadow strike with 0.5s stun. Every 4th hit deals +4 damage and throws rival half the arena away.',
+      },
+      {
+        slot: 'ability1',
+        keyLabel: '1',
+        name: 'Neck Hold',
+        cooldown: 10,
+        damageText: '15 HP',
+        effectBadge: '1s Stun · -25% Flow',
+        description: 'Grab opponent by the head and slam them into the ground for a 1-second stun.',
+      },
+      {
+        slot: 'ability2',
+        keyLabel: '2',
+        name: 'Hand Break',
+        cooldown: 7,
+        damageText: '23 HP',
+        effectBadge: 'Breaks Hand · -25% Flow',
+        description: 'Zoom in, twist opponent hand to permanently disable a random ability for the round, then push them away.',
+      },
+      {
+        slot: 'ability3',
+        keyLabel: '3',
+        name: 'Flow',
+        cooldown: 2,
+        damageText: '+30% Flow',
+        effectBadge: 'i-Frames · 2s Aura',
+        description: 'Starts at 50% Flow; abilities cost 25%. Adds +30% Flow, speed scaling, 2s black aura & i-frames.',
+      },
+      {
+        slot: 'special',
+        keyLabel: '4',
+        name: 'Sinister Judgement',
+        cooldown: 40,
+        damageText: '115 HP',
+        effectBadge: '100% Flow · 10s Stun',
+        description: '100% Flow: face punch, ricochet, catch & jump through roof into clouds, zoom-out slam (Broken Skull + 10s stun).',
+      },
+    ],
+  },
+  sky_assassin: {
+    id: 'sky_assassin',
+    name: 'Sky Assassin',
+    title: 'Aerial Phantom',
+    styleSummary:
+      'Deep purple stickman with black eyes. Masters sky teleports, double-range dashes, dive punches (10-100 DMG), and Sneakish Dagger.',
+    accentHex: '#9333EA',
+    portraitUrl: '/src/assets/images/class_sky_assassin_art_1797188283830.jpg',
+    walkSpeed: 340,
+    backSpeed: 290,
+    jumpVelocity: 740,
+    abilities: [
+      {
+        slot: 'normal',
+        keyLabel: 'Q',
+        name: 'Quick Punch',
+        cooldown: 0.34,
+        damageText: '10-100 HP',
+        effectBadge: 'Height · 0.5s Stun',
+        description: 'Deals 10-100 damage based on height (dives when airborne). 0.5s stun; every 4th hit adds +4 DMG & throws.',
+      },
+      {
+        slot: 'ability1',
+        keyLabel: '1',
+        name: 'Aerial',
+        cooldown: 4,
+        damageText: '0 HP',
+        effectBadge: 'Sky Launch · Push',
+        description: 'Jump high into the sky while pushing nearby enemies away. Deals no damage.',
+      },
+      {
+        slot: 'ability2',
+        keyLabel: '2',
+        name: 'Extremial Dash',
+        cooldown: 0.3,
+        damageText: '0 HP',
+        effectBadge: '2x Dash Range',
+        description: 'Super dash with twice the range of a normal dash on ground or midair. Deals no damage.',
+      },
+      {
+        slot: 'ability3',
+        keyLabel: '3',
+        name: 'Sky Teleport',
+        cooldown: 5,
+        damageText: '0 HP',
+        effectBadge: 'High Teleport',
+        description: 'Instantly teleports super high into midair to set up devastating dive punches.',
+      },
+      {
+        slot: 'special',
+        keyLabel: '4',
+        name: 'Sneakish Dagger',
+        cooldown: 45,
+        damageText: '5/s (100 Cap)',
+        effectBadge: 'Instant Bleed',
+        description: 'Throws an instant dagger to the opponent dealing 5 damage every 1 second, capped at 100 total damage.',
       },
     ],
   },
@@ -257,10 +442,34 @@ export interface KnockoutCinematic {
   spinAngle: number;
 }
 
+export type GrappleKind =
+  | 'SKYDIVE'
+  | 'HEADLOCK'
+  | 'HOLD_OFF'
+  | 'EXECUTION'
+  | 'NECK_HOLD'
+  | 'HAND_BREAK'
+  | 'SINISTER_JUDGEMENT';
+
+export interface GrappleCinematic {
+  active: boolean;
+  kind: GrappleKind;
+  role: 'attacker' | 'victim';
+  phase: string;
+  timer: number;
+  phaseDuration: number;
+  originX: number;
+  targetX: number;
+  dir: 1 | -1;
+  spinAngle: number;
+  subHits: number;
+}
+
 export interface FighterState {
-  slot: 'p1' | 'p2';
+  slot: 'p1' | 'p2' | 'p3' | 'p4';
   fighterClass: FighterClass;
   isAltPalette: boolean;
+  teamId: number;
   x: number;
   y: number;
   vx: number;
@@ -269,6 +478,10 @@ export interface FighterState {
   hp: number;
   trailHp: number;
   maxHp: number;
+  shieldHp: number;
+  maxShield: number;
+  shieldBroken: boolean;
+  shieldPermanentlyBroken: boolean;
   animState: AnimState;
   stateTime: number;
   stateDuration: number;
@@ -289,12 +502,24 @@ export interface FighterState {
     special: number;
   };
   stunTimer: number;
+  stunFromQuickPunch: boolean;
+  quickPunchCount: number;
+  flooredTimer: number;
   enragedTimer: number;
+  flow: number;
+  blackAuraTimer: number;
+  brokenHandAbilities: AbilitySlot[];
+  brokenSkull: boolean;
+  skyDiveStartY: number;
+  daggerBleedRemaining: number;
+  daggerBleedTimer: number;
+  daggerAttackerSlot: 'p1' | 'p2' | 'p3' | 'p4' | null;
   invulnTimer: number;
   counterTimingWindow: number;
   hitFlashTimer: number;
   pendingCounterTargetX: number | null;
   knockoutCinematic: KnockoutCinematic;
+  grappleCinematic: GrappleCinematic;
   afterimages: AfterimageGhost[];
   limbTrail: TrailPoint[];
   stats: {
@@ -389,15 +614,76 @@ export interface FighterInput {
   dodge: boolean;
 }
 
+export interface ReplayFighterFrame {
+  slot: 'p1' | 'p2' | 'p3' | 'p4';
+  fighterClass: FighterClass;
+  isAltPalette: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  hp: number;
+  trailHp: number;
+  maxHp: number;
+  shieldHp: number;
+  maxShield: number;
+  shieldBroken: boolean;
+  shieldPermanentlyBroken: boolean;
+  animState: AnimState;
+  stateTime: number;
+  stateDuration: number;
+  subStep: number;
+  flooredTimer: number;
+  enragedTimer: number;
+  flow: number;
+  blackAuraTimer: number;
+  brokenHandAbilities: AbilitySlot[];
+  brokenSkull: boolean;
+  daggerBleedRemaining: number;
+  hitFlashTimer: number;
+  knockoutCinematic: KnockoutCinematic;
+  grappleCinematic: GrappleCinematic;
+  afterimages: AfterimageGhost[];
+  limbTrail: TrailPoint[];
+}
+
+export interface ReplayFrame {
+  globalTime: number;
+  p1: ReplayFighterFrame;
+  p2: ReplayFighterFrame;
+  particles: VfxParticle[];
+  shockwaves: ShockwaveRing[];
+  slashes: SlashEffect[];
+  flashes: ImpactFlash[];
+  callouts: CombatCallout[];
+}
+
+export interface PracticeHudState {
+  enabled: boolean;
+  dummyBehavior: DummyBehavior;
+  instantCooldowns: boolean;
+  comboHits: number;
+  comboDamage: number;
+  lastHitDamage: number;
+  bestComboHits: number;
+  bestComboDamage: number;
+  totalDamage: number;
+}
+
 export interface HudSnapshot {
   phase: MatchPhase;
+  mode: GameMode;
   timerSeconds: number;
+  replayProgress: number;
   bannerText: string | null;
   bannerSubtext: string | null;
   eventToast: { text: string; color: string; id: number } | null;
   winner: 'p1' | 'p2' | 'draw' | null;
   p1: FighterHudData;
   p2: FighterHudData;
+  ffaOpponents?: FighterHudData[];
+  practice: PracticeHudState;
 }
 
 export interface FighterHudData {
@@ -407,9 +693,19 @@ export interface FighterHudData {
   hp: number;
   trailHp: number;
   maxHp: number;
+  shieldHp: number;
+  maxShield: number;
+  shieldBroken: boolean;
+  shieldPermanentlyBroken: boolean;
   animState: AnimState;
   stunRemaining: number;
+  flooredRemaining: number;
   enragedRemaining: number;
+  flow: number;
+  blackAuraRemaining: number;
+  brokenHandAbilities: AbilitySlot[];
+  brokenSkull: boolean;
+  daggerBleedRemaining: number;
   specialReady: boolean;
   cooldowns: FighterState['cooldowns'];
   maxCooldowns: FighterState['maxCooldowns'];

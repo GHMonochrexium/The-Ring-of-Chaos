@@ -6,6 +6,7 @@ interface CombatModalProps {
   difficulty: Difficulty;
   onResume: () => void;
   onRematch: () => void;
+  onChangeSetup: () => void;
   onOpenSettings: () => void;
   onMainMenu: () => void;
 }
@@ -15,18 +16,22 @@ export function CombatModal({
   difficulty,
   onResume,
   onRematch,
+  onChangeSetup,
   onOpenSettings,
   onMainMenu,
 }: CombatModalProps) {
   if (hud.phase === 'PAUSED') {
+    const isPractice = hud.mode === 'practice';
     return (
       <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/78 backdrop-blur-xs p-4">
         <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-lg p-6 shadow-2xl">
           <h2 className="font-display text-3xl font-bold text-white">
-            Match Paused
+            {isPractice ? 'Practice Paused' : 'Match Paused'}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            {hud.p1.name} vs {hud.p2.name} ({difficulty.toUpperCase()} BOT)
+            {isPractice
+              ? `${hud.p1.name} vs ${hud.p2.name} (${hud.practice.dummyBehavior.toUpperCase()} DUMMY)`
+              : `${hud.p1.name} vs ${hud.p2.name} (${difficulty.toUpperCase()} BOT)`}
           </p>
 
           <div className="flex flex-col gap-2.5 mt-6">
@@ -35,14 +40,21 @@ export function CombatModal({
               onClick={onResume}
               className="w-full py-2.5 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
             >
-              Resume Fight
+              {isPractice ? 'Resume Training' : 'Resume Fight'}
             </button>
             <button
               type="button"
               onClick={onRematch}
               className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors cursor-pointer"
             >
-              Restart Match
+              {isPractice ? 'Reset Training Area' : 'Restart Match'}
+            </button>
+            <button
+              type="button"
+              onClick={onChangeSetup}
+              className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors cursor-pointer"
+            >
+              {isPractice ? 'Change Class / Dummy' : 'Change Setup'}
             </button>
             <button
               type="button"
@@ -54,9 +66,9 @@ export function CombatModal({
             <button
               type="button"
               onClick={onMainMenu}
-              className="w-full py-2.5 px-4 rounded-md bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 font-medium text-sm transition-colors cursor-pointer"
+              className="w-full py-2.5 px-4 rounded-md bg-red-950/70 hover:bg-red-900/80 border border-red-800/70 text-red-100 font-semibold text-sm transition-colors cursor-pointer"
             >
-              Main Menu
+              {isPractice ? 'Leave Training Area' : 'Leave Fight'}
             </button>
           </div>
         </div>

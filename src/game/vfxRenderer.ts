@@ -45,15 +45,39 @@ export function renderArenaBackground(
 
   if (arenaImg && arenaImgLoaded && arenaImg.naturalWidth > 0) {
     const parallax = (STAGE_WIDTH / 2 - camera.x) * 0.08 * totalScale;
+    const imgTop = stageScreenY - 24 * totalScale;
     ctx.drawImage(
       arenaImg,
       bgX + parallax - 70 * totalScale,
-      stageScreenY - 24 * totalScale,
+      imgTop,
       bgW + 140 * totalScale,
       stageScreenH + 48 * totalScale
     );
+    if (imgTop > 0) {
+      const seamH = 72 * totalScale;
+      const topBlend = ctx.createLinearGradient(0, imgTop - 4, 0, imgTop + seamH);
+      topBlend.addColorStop(0, '#090D16');
+      topBlend.addColorStop(1, 'rgba(9, 13, 22, 0)');
+      ctx.fillStyle = topBlend;
+      ctx.fillRect(0, Math.max(0, imgTop - 4), viewWidth, seamH + 4);
+    }
   } else {
     drawProceduralBoxingArena(ctx, bgX, stageScreenY, bgW, stageScreenH, totalScale);
+  }
+
+  // High-altitude sky & clouds layer when fighters smash through the arena roof
+  const skyBlend = Math.max(0, Math.min(1, (-camera.y - 120) / 220));
+  if (skyBlend > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = skyBlend;
+    const highSky = ctx.createLinearGradient(0, 0, 0, viewHeight);
+    highSky.addColorStop(0, '#071126');
+    highSky.addColorStop(0.45, '#1D4ED8');
+    highSky.addColorStop(0.82, '#38BDF8');
+    highSky.addColorStop(1, '#BAE6FD');
+    ctx.fillStyle = highSky;
+    ctx.fillRect(0, 0, viewWidth, viewHeight);
+    ctx.restore();
   }
 
   // Top contrast scrim for HUD readability
@@ -63,27 +87,36 @@ export function renderArenaBackground(
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, viewWidth, viewHeight * 0.25);
 
-  // World-space animated arena atmosphere (spotlights, ring ropes & corner turnbuckles)
+  // World-space animated arena atmosphere (spotlights, ring ropes & corner turnbuckles, plus high-altitude clouds & roof beams)
   ctx.save();
   ctx.translate(viewWidth / 2 + camera.shakeX, viewHeight / 2 + camera.shakeY);
   ctx.scale(totalScale, totalScale);
   ctx.translate(-camera.x, -(VIRTUAL_HEIGHT / 2 + camera.y));
 
+  if (skyBlend > 0.01) {
+    drawSkyCloudsAndRoof(ctx, skyBlend, globalTime, FLOOR_VIRTUAL_Y);
+  }
+
   // Subtle overhead spotlight cones
-  for (let i = 0; i < 2; i++) {
-    const sx = i === 0 ? 480 : 960;
-    const sway = Math.sin(globalTime * 1.1 + i * 2) * 35;
-    const cone = ctx.createLinearGradient(sx, 0, sx + sway, FLOOR_VIRTUAL_Y);
-    cone.addColorStop(0, 'rgba(254, 243, 199, 0.14)');
-    cone.addColorStop(1, 'rgba(254, 243, 199, 0)');
-    ctx.fillStyle = cone;
-    ctx.beginPath();
-    ctx.moveTo(sx - 35, 0);
-    ctx.lineTo(sx + 35, 0);
-    ctx.lineTo(sx + sway + 170, FLOOR_VIRTUAL_Y);
-    ctx.lineTo(sx + sway - 170, FLOOR_VIRTUAL_Y);
-    ctx.closePath();
-    ctx.fill();
+  if (skyBlend < 0.85) {
+    ctx.save();
+    ctx.globalAlpha = 1 - skyBlend;
+    for (let i = 0; i < 2; i++) {
+      const sx = i === 0 ? 480 : 960;
+      const sway = Math.sin(globalTime * 1.1 + i * 2) * 35;
+      const cone = ctx.createLinearGradient(sx, 0, sx + sway, FLOOR_VIRTUAL_Y);
+      cone.addColorStop(0, 'rgba(254, 243, 199, 0.14)');
+      cone.addColorStop(1, 'rgba(254, 243, 199, 0)');
+      ctx.fillStyle = cone;
+      ctx.beginPath();
+      ctx.moveTo(sx - 35, 0);
+      ctx.lineTo(sx + 35, 0);
+      ctx.lineTo(sx + sway + 170, FLOOR_VIRTUAL_Y);
+      ctx.lineTo(sx + sway - 170, FLOOR_VIRTUAL_Y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   // Ring back ropes & boundary turnbuckle posts showing exact 2D ring bounds
@@ -97,6 +130,62 @@ export function renderArenaBackground(
     ctx.fillStyle = `rgba(3, 6, 14, ${0.72 * camera.cinematicDim})`;
     ctx.fillRect(0, 0, viewWidth, viewHeight);
     drawActionSpeedLines(ctx, viewWidth, viewHeight, camera.cinematicDim, globalTime);
+  }
+
+  ctx.restore();
+}
+
+function drawSkyCloudsAndRoof(
+  ctx: CanvasRenderingContext2D,
+  skyBlend: number,
+  globalTime: number,
+  floorY: number
+): void {
+  ctx.save();
+
+  // Broken arena roof girders around altitude y = 430
+  const roofWorldY = floorY - 430;
+  ctx.globalAlpha = skyBlend * 0.9;
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(-100, roofWorldY - 18, 560, 26);
+  ctx.fillRect(980, roofWorldY - 18, 560, 26);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(-100, roofWorldY - 18, 560, 26);
+  ctx.strokeRect(980, roofWorldY - 18, 560, 26);
+
+  // Volumetric drifting 2D clouds in the upper sky (y = 500..1120)
+  const clouds = [
+    { x: 240, y: 540, w: 220, h: 64, speed: 18 },
+    { x: 640, y: 610, w: 270, h: 74, speed: -14 },
+    { x: 1080, y: 575, w: 240, h: 66, speed: 22 },
+    { x: 380, y: 760, w: 290, h: 82, speed: -19 },
+    { x: 820, y: 810, w: 320, h: 88, speed: 15 },
+    { x: 1180, y: 745, w: 250, h: 70, speed: -21 },
+    { x: 520, y: 950, w: 310, h: 86, speed: 16 },
+    { x: 940, y: 990, w: 280, h: 76, speed: -15 },
+    { x: 720, y: 1120, w: 340, h: 92, speed: 12 },
+  ];
+
+  for (let i = 0; i < clouds.length; i++) {
+    const c = clouds[i];
+    const drift = ((c.x + globalTime * c.speed) % 1500 + 1500) % 1500 - 40;
+    const cy = floorY - c.y;
+    ctx.globalAlpha = skyBlend * (i % 2 === 0 ? 0.82 : 0.65);
+
+    // Shadow base
+    ctx.fillStyle = '#93C5FD';
+    ctx.beginPath();
+    ctx.ellipse(drift, cy + c.h * 0.14, c.w * 0.48, c.h * 0.34, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bright cloud puffs
+    ctx.fillStyle = '#F8FAFC';
+    ctx.beginPath();
+    ctx.ellipse(drift - c.w * 0.24, cy + 4, c.w * 0.28, c.h * 0.36, 0, 0, Math.PI * 2);
+    ctx.ellipse(drift, cy - c.h * 0.14, c.w * 0.32, c.h * 0.46, 0, 0, Math.PI * 2);
+    ctx.ellipse(drift + c.w * 0.25, cy + 5, c.w * 0.26, c.h * 0.34, 0, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   ctx.restore();
@@ -324,3 +413,42 @@ export function renderArenaVfx(
     ctx.restore();
   }
 }
+
+export function renderCinematicReplayOverlay(
+  ctx: CanvasRenderingContext2D,
+  viewWidth: number,
+  viewHeight: number,
+  intensity: number
+): void {
+  if (intensity <= 0.01) return;
+  ctx.save();
+
+  // Subtle radial focus vignette around the close-up finisher
+  const cx = viewWidth / 2;
+  const cy = viewHeight / 2;
+  const rInner = Math.min(viewWidth, viewHeight) * 0.28;
+  const rOuter = Math.max(viewWidth, viewHeight) * 0.72;
+  const vig = ctx.createRadialGradient(cx, cy, rInner, cx, cy, rOuter);
+  vig.addColorStop(0, 'rgba(3, 6, 14, 0)');
+  vig.addColorStop(1, `rgba(3, 6, 14, ${0.58 * intensity})`);
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+  // Classic arcade 2D letterbox bars
+  const barH = Math.round(Math.min(54, viewHeight * 0.085) * intensity);
+  ctx.fillStyle = '#050810';
+  ctx.fillRect(0, 0, viewWidth, barH);
+  ctx.fillRect(0, viewHeight - barH, viewWidth, barH);
+
+  ctx.strokeStyle = `rgba(245, 158, 11, ${0.32 * intensity})`;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, barH);
+  ctx.lineTo(viewWidth, barH);
+  ctx.moveTo(0, viewHeight - barH);
+  ctx.lineTo(viewWidth, viewHeight - barH);
+  ctx.stroke();
+
+  ctx.restore();
+}
+
