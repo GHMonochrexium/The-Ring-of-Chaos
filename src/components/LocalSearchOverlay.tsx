@@ -1,4 +1,5 @@
-import { Loader2, Users, X } from 'lucide-react';
+import { Check, Copy, Loader2, Users, X } from 'lucide-react';
+import { useState } from 'react';
 import { CLASS_DEFINITIONS, FighterClass } from '../game/types';
 import { ClassPortrait } from './ClassPortrait';
 
@@ -20,6 +21,17 @@ export function LocalSearchOverlay({
   onCancel,
 }: LocalSearchOverlayProps) {
   const def = CLASS_DEFINITIONS[playerClass];
+  const [copied, setCopied] = useState(false);
+
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.origin);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard errors
+    }
+  };
 
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/86 backdrop-blur-xs p-4">
@@ -87,17 +99,28 @@ export function LocalSearchOverlay({
             </span>
           </div>
 
-          <p className="text-[11px] text-slate-400 text-center">
-            Tip: Open the game in another tab or share the app link with a friend and have them select <strong className="text-white">Local</strong> to pair up immediately.
+          <p className="text-[11px] text-slate-400 text-center leading-relaxed">
+            Testing in two tabs? Copy this exact link into a second browser tab and click{' '}
+            <strong className="text-white">Local 2P → Search for Local Match</strong> there too.
           </p>
 
-          <button
-            type="button"
-            onClick={onCancel}
-            className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm transition-colors cursor-pointer"
-          >
-            Cancel Search
-          </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleCopyLink}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-md bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-500/50 text-emerald-200 font-semibold text-sm transition-colors cursor-pointer"
+            >
+              {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+              <span>{copied ? 'Link Copied!' : 'Copy Match Link'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onCancel}
+              className="flex-1 py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm transition-colors cursor-pointer"
+            >
+              Cancel Search
+            </button>
+          </div>
         </div>
       </div>
     </div>

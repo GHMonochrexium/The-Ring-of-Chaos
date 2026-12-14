@@ -109,9 +109,15 @@ export default function App() {
     dodge: false,
   });
 
-  // Live refs for animation frame & WebSocket handlers
+  // Live refs for animation frame & transport handlers
   const wsRef = useRef<WebSocket | null>(null);
+  const httpClientIdRef = useRef<string | null>(null);
+  const usingHttpFallbackRef = useRef(false);
   const pendingSearchRef = useRef<{ fighterClass: FighterClass; playerName: string } | null>(null);
+  const p1ClassRef = useRef(p1Class);
+  p1ClassRef.current = p1Class;
+  const localPlayerNameRef = useRef(localPlayerName);
+  localPlayerNameRef.current = localPlayerName;
   const screenRef = useRef(screen);
   screenRef.current = screen;
   const modeRef = useRef(mode);
@@ -125,17 +131,6 @@ export default function App() {
   const lastSentHeldRef = useRef<HeldState>({ ...EMPTY_HELD });
   const lastInputSentAtRef = useRef<number>(0);
 
-  const sendWs = useCallback((payload: unknown): boolean => {
-    const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try {
-      ws.send(JSON.stringify(payload));
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
-
   const clearHeldInputs = useCallback(() => {
     keysRef.current.clear();
     queuedRef.current = {
@@ -148,6 +143,166 @@ export default function App() {
     };
   }, []);
 
+  const handleServerMessage = useCallback(
+    (msg: Record<string, unknown>) => {
+      const type = msg.type;
+      if (type === 'connected' || type === 'lobby_status') {
+        setLocalLobbyStatus({
+          searchingCount: Number(msg.searchingCount) || 0,
+          onlineCount: Number(msg.onlineCount) || 0,
+          connected: true,
+        });
+      } else if (type === 'searching') {
+        localMatchPhaseRef.current = 'SEARCHING';
+        setLocalMatchPhase('SEARCHING');
+        setLocalLobbyStatus((prev) => ({
+          ...prev,
+          searchingCount: Number(msg.searchingCount) || prev.searchingCount,
+          connected: true,
+        }));
+      } else if (type === 'search_cancelled') {
+        localMatchPhaseRef.current = 'IDLE';
+        setLocalMatchPhase('IDLE');
+      } else if (type === 'match_found' || type === 'rematch_started') {
+        const p1Cls = msg.p1Class as FighterClass;
+        const p2Cls = msg.p2Class as FighterClass;
+        const slot = (msg.slot === 'p2' ? 'p2' : 'p1') as 'p1' | 'p2';
+        const p1Name = typeof msg.p1Name === 'string' ? msg.p1Name : 'Player 1';
+        const p2Name = typeof msg.p2Name === 'string' ? msg.p2Name : 'Player 2';
+
+        pendingSearchRef.current = null;
+        clearHeldInputs();
+        lastSentHeldRef.current = { ...EMPTY_HELD };
+
+        // Update refs immediately so background tabs never drop incoming state frames
+        modeRef.current = 'local';
+        localMatchPhaseRef.current = 'IN_MATCH';
+        localMenuOpenRef.current = false;
+        rematchStateRef.current = 'idle';
+        screenRef.current = 'COMBAT';
+
+        setMode('local');
+        setLocalSlot(slot);
+        setLocalNames({ p1: p1Name, p2: p2Name });
+        setLocalMatchPhase('IN_MATCH');
+        setLocalMenuOpen(false);
+        setRematchState('idle');
+        setOpponentLeftReason(null);
+        setShowSettingsOverlay(false);
+
+        audioEngine.startMusic();
+        engineRef.current.startLocalMatch(p1Cls, p2Cls, slot);
+        setScreen('COMBAT');
+        setHud(engineRef.current.getHudSnapshot());
+      } else if (type === 'state') {
+        if (localMatchPhaseRef.current !== 'IN_MATCH') return;
+        const frame = msg.frame as MultiplayerStateFrame | undefined;
+        if (!frame) return;
+        engineRef.current.applyMultiplayerState(frame);
+        setHud(engineRef.current.getHudSnapshot());
+      } else if (type === 'opponent_rematch') {
+        if (rematchStateRef.current === 'idle') {
+          rematchStateRef.current = 'opponent_ready';
+          setRematchState('opponent_ready');
+        }
+      } else if (type === 'opponent_left') {
+        clearHeldInputs();
+        localMatchPhaseRef.current = 'IDLE';
+        localMenuOpenRef.current = false;
+        setLocalMatchPhase('IDLE');
+        setLocalMenuOpen(false);
+        setOpponentLeftReason(
+          typeof msg.reason === 'string' && msg.reason.length > 0
+            ? msg.reason
+            : 'Your opponent left the local match.'
+        );
+      }
+    },
+    [clearHeldInputs]
+  );
+
+  const sendWs = useCallback(
+    (payload: Record<string, unknown>): boolean => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify(payload));
+          return true;
+        } catch {
+          // Fall through to HTTP fallback if active
+        }
+      }
+
+      if (usingHttpFallbackRef.current) {
+        const type = payload.type;
+        if (type === 'search') {
+          void fetch('/api/local/search', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clientId: httpClientIdRef.current ?? '',
+              fighterClass: payload.fighterClass,
+              playerName: payload.playerName,
+            }),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              if (!data) return;
+              if (typeof data.clientId === 'string') {
+                httpClientIdRef.current = data.clientId;
+              }
+              if (Array.isArray(data.events)) {
+                for (const ev of data.events) {
+                  if (ev && typeof ev === 'object') {
+                    handleServerMessage(ev as Record<string, unknown>);
+                  }
+                }
+              }
+            })
+            .catch(() => {});
+          return true;
+        }
+        const clientId = httpClientIdRef.current;
+        if (!clientId) return false;
+        if (type === 'cancel_search') {
+          void fetch('/api/local/cancel', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clientId }),
+          }).catch(() => {});
+          return true;
+        }
+        if (type === 'input') {
+          void fetch('/api/local/input', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clientId,
+              held: payload.held,
+              edges: payload.edges,
+            }),
+          }).catch(() => {});
+          return true;
+        }
+        if (type === 'skip_replay' || type === 'rematch' || type === 'leave_match') {
+          void fetch('/api/local/action', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clientId, action: type }),
+          }).catch(() => {});
+          return true;
+        }
+      }
+
+      return false;
+    },
+    [handleServerMessage]
+  );
+
   const handleChangeLocalPlayerName = useCallback((name: string) => {
     const clipped = name.slice(0, 16);
     setLocalPlayerName(clipped);
@@ -158,25 +313,163 @@ export default function App() {
     }
   }, []);
 
-  // Persistent WebSocket connection for live local matchmaking & authoritative combat
+  // Persistent WebSocket connection with ping keepalive & HTTP polling fallback
   useEffect(() => {
     let unmounted = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let fallbackActivateTimer: ReturnType<typeof setTimeout> | null = null;
+    let httpPollTimer: ReturnType<typeof setTimeout> | null = null;
+    let httpPollInFlight = false;
 
-    const connect = () => {
+    const stopHttpFallback = () => {
+      usingHttpFallbackRef.current = false;
+      if (httpPollTimer) {
+        clearTimeout(httpPollTimer);
+        httpPollTimer = null;
+      }
+      if (httpClientIdRef.current) {
+        const id = httpClientIdRef.current;
+        httpClientIdRef.current = null;
+        void fetch('/api/local/action', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ clientId: id, action: 'disconnect' }),
+        }).catch(() => {});
+      }
+    };
+
+    const scheduleHttpPoll = (delayMs: number) => {
+      if (unmounted || !usingHttpFallbackRef.current) return;
+      if (httpPollTimer) clearTimeout(httpPollTimer);
+      httpPollTimer = setTimeout(() => void runHttpPoll(), delayMs);
+    };
+
+    const runHttpPoll = async () => {
+      if (unmounted || !usingHttpFallbackRef.current || httpPollInFlight) return;
+      httpPollInFlight = true;
+      try {
+        if (!httpClientIdRef.current) {
+          const res = await fetch('/api/local/session', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+          });
+          if (res.ok) {
+            const data = await res.json();
+            httpClientIdRef.current = data.clientId;
+            setLocalLobbyStatus({
+              searchingCount: Number(data.searchingCount) || 0,
+              onlineCount: Number(data.onlineCount) || 0,
+              connected: true,
+            });
+            if (pendingSearchRef.current || localMatchPhaseRef.current === 'SEARCHING') {
+              const req = pendingSearchRef.current ?? {
+                fighterClass: p1ClassRef.current,
+                playerName: localPlayerNameRef.current,
+              };
+              pendingSearchRef.current = null;
+              sendWs({
+                type: 'search',
+                fighterClass: req.fighterClass,
+                playerName: req.playerName,
+              });
+            }
+          }
+        } else {
+          const res = await fetch(
+            `/api/local/poll?clientId=${encodeURIComponent(httpClientIdRef.current)}`,
+            { credentials: 'include' }
+          );
+          if (res.status === 404) {
+            httpClientIdRef.current = null;
+          } else if (res.ok) {
+            const data = await res.json();
+            setLocalLobbyStatus({
+              searchingCount: Number(data.searchingCount) || 0,
+              onlineCount: Number(data.onlineCount) || 0,
+              connected: true,
+            });
+            if (Array.isArray(data.events)) {
+              for (const ev of data.events) {
+                if (ev && typeof ev === 'object') {
+                  handleServerMessage(ev as Record<string, unknown>);
+                }
+              }
+            }
+            if (data.frame) {
+              handleServerMessage({ type: 'state', frame: data.frame });
+            }
+          }
+        }
+      } catch {
+        // Retry on next poll
+      } finally {
+        httpPollInFlight = false;
+        const nextDelay = localMatchPhaseRef.current === 'IN_MATCH' ? 33 : 280;
+        scheduleHttpPoll(nextDelay);
+      }
+    };
+
+    const startHttpFallback = () => {
+      if (unmounted || usingHttpFallbackRef.current) return;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) return;
+      usingHttpFallbackRef.current = true;
+      void runHttpPoll();
+    };
+
+    const connectWs = () => {
       if (unmounted) return;
+      if (usingHttpFallbackRef.current && localMatchPhaseRef.current === 'IN_MATCH') {
+        reconnectTimer = setTimeout(connectWs, 3000);
+        return;
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws/local`);
       wsRef.current = ws;
+
+      if (fallbackActivateTimer) clearTimeout(fallbackActivateTimer);
+      fallbackActivateTimer = setTimeout(() => {
+        if (!unmounted && ws.readyState !== WebSocket.OPEN) {
+          startHttpFallback();
+        }
+      }, 1200);
 
       ws.onopen = () => {
         if (unmounted) {
           ws.close();
           return;
         }
+        if (usingHttpFallbackRef.current && localMatchPhaseRef.current === 'IN_MATCH') {
+          ws.close();
+          return;
+        }
+        if (fallbackActivateTimer) {
+          clearTimeout(fallbackActivateTimer);
+          fallbackActivateTimer = null;
+        }
+        stopHttpFallback();
         setLocalLobbyStatus((prev) => ({ ...prev, connected: true }));
-        if (pendingSearchRef.current) {
-          const req = pendingSearchRef.current;
+
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {
+              // Ignore ping errors
+            }
+          }
+        }, 15_000);
+
+        // Re-queue automatically if the user was searching when WS connected/reconnected
+        if (pendingSearchRef.current || localMatchPhaseRef.current === 'SEARCHING') {
+          const req = pendingSearchRef.current ?? {
+            fighterClass: p1ClassRef.current,
+            playerName: localPlayerNameRef.current,
+          };
           pendingSearchRef.current = null;
           ws.send(
             JSON.stringify({
@@ -197,95 +490,45 @@ export default function App() {
         } catch {
           return;
         }
-
-        const type = msg.type;
-        if (type === 'connected' || type === 'lobby_status') {
-          setLocalLobbyStatus({
-            searchingCount: Number(msg.searchingCount) || 0,
-            onlineCount: Number(msg.onlineCount) || 0,
-            connected: true,
-          });
-        } else if (type === 'searching') {
-          setLocalMatchPhase('SEARCHING');
-          setLocalLobbyStatus((prev) => ({
-            ...prev,
-            searchingCount: Number(msg.searchingCount) || prev.searchingCount,
-            connected: true,
-          }));
-        } else if (type === 'search_cancelled') {
-          setLocalMatchPhase('IDLE');
-        } else if (type === 'match_found' || type === 'rematch_started') {
-          const p1Cls = msg.p1Class as FighterClass;
-          const p2Cls = msg.p2Class as FighterClass;
-          const slot = (msg.slot === 'p2' ? 'p2' : 'p1') as 'p1' | 'p2';
-          const p1Name = typeof msg.p1Name === 'string' ? msg.p1Name : 'Player 1';
-          const p2Name = typeof msg.p2Name === 'string' ? msg.p2Name : 'Player 2';
-
-          pendingSearchRef.current = null;
-          clearHeldInputs();
-          lastSentHeldRef.current = { ...EMPTY_HELD };
-          setMode('local');
-          setLocalSlot(slot);
-          setLocalNames({ p1: p1Name, p2: p2Name });
-          setLocalMatchPhase('IN_MATCH');
-          setLocalMenuOpen(false);
-          setRematchState('idle');
-          setOpponentLeftReason(null);
-          setShowSettingsOverlay(false);
-
-          audioEngine.startMusic();
-          engineRef.current.startLocalMatch(p1Cls, p2Cls, slot);
-          setScreen('COMBAT');
-          setHud(engineRef.current.getHudSnapshot());
-        } else if (type === 'state') {
-          if (localMatchPhaseRef.current !== 'IN_MATCH') return;
-          const frame = msg.frame as MultiplayerStateFrame | undefined;
-          if (!frame) return;
-          engineRef.current.applyMultiplayerState(frame);
-          setHud(engineRef.current.getHudSnapshot());
-        } else if (type === 'opponent_rematch') {
-          if (rematchStateRef.current === 'idle') {
-            setRematchState('opponent_ready');
-          }
-        } else if (type === 'opponent_left') {
-          clearHeldInputs();
-          setLocalMatchPhase('IDLE');
-          setLocalMenuOpen(false);
-          setOpponentLeftReason(
-            typeof msg.reason === 'string' && msg.reason.length > 0
-              ? msg.reason
-              : 'Your opponent left the local match.'
-          );
-        }
+        handleServerMessage(msg);
       };
 
       ws.onclose = () => {
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
-        setLocalLobbyStatus((prev) => ({ ...prev, connected: false }));
-        if (localMatchPhaseRef.current === 'IN_MATCH') {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!usingHttpFallbackRef.current && localMatchPhaseRef.current === 'IN_MATCH') {
           clearHeldInputs();
+          localMatchPhaseRef.current = 'IDLE';
+          localMenuOpenRef.current = false;
           setLocalMatchPhase('IDLE');
           setLocalMenuOpen(false);
           setOpponentLeftReason('Connection to the local match server was lost.');
         }
         if (!unmounted) {
-          reconnectTimer = setTimeout(connect, 1500);
+          startHttpFallback();
+          reconnectTimer = setTimeout(connectWs, 3000);
         }
       };
     };
 
-    connect();
+    connectWs();
     return () => {
       unmounted = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
+      if (fallbackActivateTimer) clearTimeout(fallbackActivateTimer);
+      stopHttpFallback();
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [clearHeldInputs]);
+  }, [clearHeldInputs, handleServerMessage, sendWs]);
 
   // Preload 2D boxing arena backdrop
   useEffect(() => {
@@ -340,6 +583,7 @@ export default function App() {
       setOpponentLeftReason(null);
       setRematchState('idle');
       setLocalMenuOpen(false);
+      localMatchPhaseRef.current = 'SEARCHING';
       setLocalMatchPhase('SEARCHING');
 
       const sent = sendWs({
@@ -359,6 +603,7 @@ export default function App() {
   const handleCancelLocalSearch = useCallback(() => {
     pendingSearchRef.current = null;
     sendWs({ type: 'cancel_search' });
+    localMatchPhaseRef.current = 'IDLE';
     setLocalMatchPhase('IDLE');
   }, [sendWs]);
 
@@ -386,6 +631,9 @@ export default function App() {
     } else if (localMatchPhaseRef.current === 'SEARCHING') {
       sendWs({ type: 'cancel_search' });
     }
+    localMatchPhaseRef.current = 'IDLE';
+    localMenuOpenRef.current = false;
+    rematchStateRef.current = 'idle';
     setLocalMatchPhase('IDLE');
     setLocalMenuOpen(false);
     setRematchState('idle');
@@ -426,6 +674,7 @@ export default function App() {
   const handleRematch = useCallback(() => {
     if (mode === 'local') {
       if (rematchState === 'waiting') return;
+      rematchStateRef.current = 'waiting';
       setRematchState('waiting');
       sendWs({ type: 'rematch' });
       return;
