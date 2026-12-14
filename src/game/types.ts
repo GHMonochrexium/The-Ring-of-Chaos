@@ -1,8 +1,8 @@
-export type FighterClass = 'boxer' | 'karate' | 'wrestler' | 'bone_breaker' | 'sky_assassin';
+export type FighterClass = 'boxer' | 'karate' | 'wrestler' | 'bone_breaker' | 'sky_assassin' | 'momentumist';
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
-export type GameMode = 'versus' | 'practice' | 'ffa';
+export type GameMode = 'versus' | 'practice' | 'ffa' | 'local';
 
 export type DummyBehavior = 'idle' | 'blocking' | 'attacking';
 
@@ -65,6 +65,7 @@ export const ARENA_LEFT_BOUND = 230;
 export const ARENA_RIGHT_BOUND = 1210;
 export const GRAVITY = 2150;
 export const MATCH_DURATION_SECONDS = 180;
+export const FFA_MATCH_DURATION_SECONDS = 300;
 
 export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
   boxer: {
@@ -117,10 +118,10 @@ export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
         slot: 'special',
         keyLabel: '4',
         name: 'Knockout',
-        cooldown: 120,
-        damageText: '50 HP',
-        effectBadge: 'Cinematic',
-        description: 'Shockwave left hook launches opponent out of the ring into a brutal uppercut return.',
+        cooldown: 45,
+        damageText: '80 HP',
+        effectBadge: 'Broken Skull',
+        description: 'Shockwave left hook launches opponent out of the ring into a brutal uppercut return, inflicting Broken Skull.',
       },
     ],
   },
@@ -357,6 +358,65 @@ export const CLASS_DEFINITIONS: Record<FighterClass, ClassDefinition> = {
       },
     ],
   },
+  momentumist: {
+    id: 'momentumist',
+    name: 'Momentumist',
+    title: 'Kinetic Vanguard',
+    styleSummary:
+      'Blue-black gradient stickman with white eyes. Converts raw speed into devastating punches, resettable dashes, treadmill beatdowns, and lunar slams.',
+    accentHex: '#2563EB',
+    portraitUrl: '/src/assets/images/class_momentumist_art_1797282768346.jpg',
+    walkSpeed: 345,
+    backSpeed: 290,
+    jumpVelocity: 720,
+    abilities: [
+      {
+        slot: 'normal',
+        keyLabel: 'Q',
+        name: 'Quick Punch',
+        cooldown: 0.34,
+        damageText: '4-8 HP',
+        effectBadge: 'Speed · 0.5s Stun',
+        description: 'Deals 4-8 damage scaling with speed + 0.5s stun. Every 4th hit adds +4 DMG and throws rival away.',
+      },
+      {
+        slot: 'ability1',
+        keyLabel: '1',
+        name: 'Charge',
+        cooldown: 10,
+        damageText: '2x Speed',
+        effectBadge: '5s Aura',
+        description: 'Surrounds yourself in a dark bluish-blackish aura and grants 2x speed for 5 seconds.',
+      },
+      {
+        slot: 'ability2',
+        keyLabel: '2',
+        name: 'Momentumal Dash',
+        cooldown: 5,
+        damageText: '10-20 HP',
+        effectBadge: '1s Stun · 3x Reset',
+        description: '2x-range super dash. Hitting an enemy stuns for 1s, deals 10-20 speed-scaled DMG, and resets CD to 0.5s (max 3 resets before 5s CD).',
+      },
+      {
+        slot: 'ability3',
+        keyLabel: '3',
+        name: 'Human Treadmill',
+        cooldown: 20,
+        damageText: '36 HP',
+        effectBadge: '2s Stun · 3x Speed',
+        description: '2 punches, uppercut, axe kick to floor, 3s zoom treadmill run, then throws across arena + 3x speed boost.',
+      },
+      {
+        slot: 'special',
+        keyLabel: '4',
+        name: 'Obliteration Ram',
+        cooldown: 50,
+        damageText: '130 HP',
+        effectBadge: 'Cinematic',
+        description: 'Steps back & zooms in, surges at 6x speed, sends first enemy across arena, launches to the moon, and axe kicks down.',
+      },
+    ],
+  },
 };
 
 export interface DifficultyConfig {
@@ -449,7 +509,9 @@ export type GrappleKind =
   | 'EXECUTION'
   | 'NECK_HOLD'
   | 'HAND_BREAK'
-  | 'SINISTER_JUDGEMENT';
+  | 'SINISTER_JUDGEMENT'
+  | 'HUMAN_TREADMILL'
+  | 'OBLITERATION_RAM';
 
 export interface GrappleCinematic {
   active: boolean;
@@ -506,6 +568,10 @@ export interface FighterState {
   quickPunchCount: number;
   flooredTimer: number;
   enragedTimer: number;
+  chargeTimer: number;
+  treadmillSpeedTimer: number;
+  momentumSpeed: number;
+  momentumDashResets: number;
   flow: number;
   blackAuraTimer: number;
   brokenHandAbilities: AbilitySlot[];
@@ -636,6 +702,8 @@ export interface ReplayFighterFrame {
   subStep: number;
   flooredTimer: number;
   enragedTimer: number;
+  chargeTimer: number;
+  treadmillSpeedTimer: number;
   flow: number;
   blackAuraTimer: number;
   brokenHandAbilities: AbilitySlot[];
@@ -701,6 +769,8 @@ export interface FighterHudData {
   stunRemaining: number;
   flooredRemaining: number;
   enragedRemaining: number;
+  chargeRemaining: number;
+  treadmillSpeedRemaining: number;
   flow: number;
   blackAuraRemaining: number;
   brokenHandAbilities: AbilitySlot[];
@@ -711,3 +781,47 @@ export interface FighterHudData {
   maxCooldowns: FighterState['maxCooldowns'];
   stats: FighterState['stats'];
 }
+
+export type SfxEventName =
+  | 'ringBell'
+  | 'whoosh'
+  | 'normalPunch'
+  | 'heavyPunch'
+  | 'barrageHit'
+  | 'kick'
+  | 'knifeSlice'
+  | 'block'
+  | 'dodge'
+  | 'counterSuccess'
+  | 'enragement'
+  | 'stun'
+  | 'knockoutShockwave'
+  | 'knockoutCrash'
+  | 'victory';
+
+export interface SfxEventItem {
+  name: SfxEventName;
+  arg?: number;
+  argBool?: boolean;
+}
+
+export interface MultiplayerStateFrame {
+  phase: MatchPhase;
+  timerSeconds: number;
+  globalTime: number;
+  replayProgress: number;
+  bannerText: string | null;
+  bannerSubtext: string | null;
+  eventToast: { text: string; color: string; id: number } | null;
+  winner: 'p1' | 'p2' | 'draw' | null;
+  p1: FighterState;
+  p2: FighterState;
+  camera: Camera2D;
+  particles: VfxParticle[];
+  shockwaves: ShockwaveRing[];
+  slashes: SlashEffect[];
+  flashes: ImpactFlash[];
+  callouts: CombatCallout[];
+  sfxEvents: SfxEventItem[];
+}
+

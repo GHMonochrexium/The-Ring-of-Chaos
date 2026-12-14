@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CombatHud } from './components/CombatHud';
 import { CombatModal } from './components/CombatModal';
 import { HowToPlayModal } from './components/HowToPlayModal';
+import { LocalSearchOverlay } from './components/LocalSearchOverlay';
 import { MainMenu } from './components/MainMenu';
 import { SettingsModal } from './components/SettingsModal';
 import { SetupScreen } from './components/SetupScreen';
@@ -17,10 +18,28 @@ import {
   FighterInput,
   GameMode,
   HudSnapshot,
+  MultiplayerStateFrame,
   ScreenView,
 } from './game/types';
 
 const SETTINGS_STORAGE_KEY = 'iron_ring_audio_settings_v1';
+const LOCAL_NAME_STORAGE_KEY = 'iron_ring_local_player_name_v1';
+
+interface HeldState {
+  left: boolean;
+  right: boolean;
+  jump: boolean;
+  crouch: boolean;
+  block: boolean;
+}
+
+const EMPTY_HELD: HeldState = {
+  left: false,
+  right: false,
+  jump: false,
+  crouch: false,
+  block: false,
+};
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -36,6 +55,30 @@ export default function App() {
   const [p2Class, setP2Class] = useState<FighterClass>('karate');
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
   const [dummyBehavior, setDummyBehavior] = useState<DummyBehavior>('idle');
+
+  const [localPlayerName, setLocalPlayerName] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(LOCAL_NAME_STORAGE_KEY);
+      if (saved && saved.trim().length > 0) return saved.slice(0, 16);
+    } catch {
+      // Ignore storage errors
+    }
+    return 'Fighter';
+  });
+  const [localLobbyStatus, setLocalLobbyStatus] = useState({
+    searchingCount: 0,
+    onlineCount: 0,
+    connected: false,
+  });
+  const [localMatchPhase, setLocalMatchPhase] = useState<'IDLE' | 'SEARCHING' | 'IN_MATCH'>('IDLE');
+  const [localSlot, setLocalSlot] = useState<'p1' | 'p2'>('p1');
+  const [localNames, setLocalNames] = useState<{ p1: string; p2: string }>({
+    p1: 'Player 1',
+    p2: 'Player 2',
+  });
+  const [localMenuOpen, setLocalMenuOpen] = useState(false);
+  const [rematchState, setRematchState] = useState<'idle' | 'waiting' | 'opponent_ready'>('idle');
+  const [opponentLeftReason, setOpponentLeftReason] = useState<string | null>(null);
 
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(() => {
     try {
@@ -65,6 +108,184 @@ export default function App() {
     special: false,
     dodge: false,
   });
+
+  // Live refs for animation frame & WebSocket handlers
+  const wsRef = useRef<WebSocket | null>(null);
+  const pendingSearchRef = useRef<{ fighterClass: FighterClass; playerName: string } | null>(null);
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const localMatchPhaseRef = useRef(localMatchPhase);
+  localMatchPhaseRef.current = localMatchPhase;
+  const localMenuOpenRef = useRef(localMenuOpen);
+  localMenuOpenRef.current = localMenuOpen;
+  const rematchStateRef = useRef(rematchState);
+  rematchStateRef.current = rematchState;
+  const lastSentHeldRef = useRef<HeldState>({ ...EMPTY_HELD });
+  const lastInputSentAtRef = useRef<number>(0);
+
+  const sendWs = useCallback((payload: unknown): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const clearHeldInputs = useCallback(() => {
+    keysRef.current.clear();
+    queuedRef.current = {
+      normalAttack: false,
+      ability1: false,
+      ability2: false,
+      ability3: false,
+      special: false,
+      dodge: false,
+    };
+  }, []);
+
+  const handleChangeLocalPlayerName = useCallback((name: string) => {
+    const clipped = name.slice(0, 16);
+    setLocalPlayerName(clipped);
+    try {
+      localStorage.setItem(LOCAL_NAME_STORAGE_KEY, clipped);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Persistent WebSocket connection for live local matchmaking & authoritative combat
+  useEffect(() => {
+    let unmounted = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const connect = () => {
+      if (unmounted) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/local`);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (unmounted) {
+          ws.close();
+          return;
+        }
+        setLocalLobbyStatus((prev) => ({ ...prev, connected: true }));
+        if (pendingSearchRef.current) {
+          const req = pendingSearchRef.current;
+          pendingSearchRef.current = null;
+          ws.send(
+            JSON.stringify({
+              type: 'search',
+              fighterClass: req.fighterClass,
+              playerName: req.playerName,
+            })
+          );
+        }
+      };
+
+      ws.onmessage = (event) => {
+        let msg: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(String(event.data));
+          if (!parsed || typeof parsed !== 'object') return;
+          msg = parsed as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        const type = msg.type;
+        if (type === 'connected' || type === 'lobby_status') {
+          setLocalLobbyStatus({
+            searchingCount: Number(msg.searchingCount) || 0,
+            onlineCount: Number(msg.onlineCount) || 0,
+            connected: true,
+          });
+        } else if (type === 'searching') {
+          setLocalMatchPhase('SEARCHING');
+          setLocalLobbyStatus((prev) => ({
+            ...prev,
+            searchingCount: Number(msg.searchingCount) || prev.searchingCount,
+            connected: true,
+          }));
+        } else if (type === 'search_cancelled') {
+          setLocalMatchPhase('IDLE');
+        } else if (type === 'match_found' || type === 'rematch_started') {
+          const p1Cls = msg.p1Class as FighterClass;
+          const p2Cls = msg.p2Class as FighterClass;
+          const slot = (msg.slot === 'p2' ? 'p2' : 'p1') as 'p1' | 'p2';
+          const p1Name = typeof msg.p1Name === 'string' ? msg.p1Name : 'Player 1';
+          const p2Name = typeof msg.p2Name === 'string' ? msg.p2Name : 'Player 2';
+
+          pendingSearchRef.current = null;
+          clearHeldInputs();
+          lastSentHeldRef.current = { ...EMPTY_HELD };
+          setMode('local');
+          setLocalSlot(slot);
+          setLocalNames({ p1: p1Name, p2: p2Name });
+          setLocalMatchPhase('IN_MATCH');
+          setLocalMenuOpen(false);
+          setRematchState('idle');
+          setOpponentLeftReason(null);
+          setShowSettingsOverlay(false);
+
+          audioEngine.startMusic();
+          engineRef.current.startLocalMatch(p1Cls, p2Cls, slot);
+          setScreen('COMBAT');
+          setHud(engineRef.current.getHudSnapshot());
+        } else if (type === 'state') {
+          if (localMatchPhaseRef.current !== 'IN_MATCH') return;
+          const frame = msg.frame as MultiplayerStateFrame | undefined;
+          if (!frame) return;
+          engineRef.current.applyMultiplayerState(frame);
+          setHud(engineRef.current.getHudSnapshot());
+        } else if (type === 'opponent_rematch') {
+          if (rematchStateRef.current === 'idle') {
+            setRematchState('opponent_ready');
+          }
+        } else if (type === 'opponent_left') {
+          clearHeldInputs();
+          setLocalMatchPhase('IDLE');
+          setLocalMenuOpen(false);
+          setOpponentLeftReason(
+            typeof msg.reason === 'string' && msg.reason.length > 0
+              ? msg.reason
+              : 'Your opponent left the local match.'
+          );
+        }
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
+        setLocalLobbyStatus((prev) => ({ ...prev, connected: false }));
+        if (localMatchPhaseRef.current === 'IN_MATCH') {
+          clearHeldInputs();
+          setLocalMatchPhase('IDLE');
+          setLocalMenuOpen(false);
+          setOpponentLeftReason('Connection to the local match server was lost.');
+        }
+        if (!unmounted) {
+          reconnectTimer = setTimeout(connect, 1500);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      unmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+    };
+  }, [clearHeldInputs]);
 
   // Preload 2D boxing arena backdrop
   useEffect(() => {
@@ -104,6 +325,8 @@ export default function App() {
             ? 'bone_breaker'
             : cls === 'bone_breaker'
             ? 'sky_assassin'
+            : cls === 'sky_assassin'
+            ? 'momentumist'
             : 'boxer'
         );
       }
@@ -111,16 +334,41 @@ export default function App() {
     [p2Class]
   );
 
+  const beginLocalSearch = useCallback(
+    (fighterClass: FighterClass, playerName: string) => {
+      clearHeldInputs();
+      setOpponentLeftReason(null);
+      setRematchState('idle');
+      setLocalMenuOpen(false);
+      setLocalMatchPhase('SEARCHING');
+
+      const sent = sendWs({
+        type: 'search',
+        fighterClass,
+        playerName,
+      });
+      if (!sent) {
+        pendingSearchRef.current = { fighterClass, playerName };
+      } else {
+        pendingSearchRef.current = null;
+      }
+    },
+    [clearHeldInputs, sendWs]
+  );
+
+  const handleCancelLocalSearch = useCallback(() => {
+    pendingSearchRef.current = null;
+    sendWs({ type: 'cancel_search' });
+    setLocalMatchPhase('IDLE');
+  }, [sendWs]);
+
   const handleStartFight = useCallback(() => {
-    queuedRef.current = {
-      normalAttack: false,
-      ability1: false,
-      ability2: false,
-      ability3: false,
-      special: false,
-      dodge: false,
-    };
+    clearHeldInputs();
     audioEngine.startMusic();
+    if (mode === 'local') {
+      beginLocalSearch(p1Class, localPlayerName);
+      return;
+    }
     if (mode === 'practice') {
       engineRef.current.startPractice(p1Class, p2Class, dummyBehavior);
     } else {
@@ -129,35 +377,61 @@ export default function App() {
     setScreen('COMBAT');
     setShowSettingsOverlay(false);
     setHud(engineRef.current.getHudSnapshot());
-  }, [mode, p1Class, p2Class, difficulty, dummyBehavior]);
+  }, [mode, p1Class, p2Class, difficulty, dummyBehavior, localPlayerName, beginLocalSearch, clearHeldInputs]);
 
-  const clearHeldInputs = useCallback(() => {
-    keysRef.current.clear();
-    queuedRef.current = {
-      normalAttack: false,
-      ability1: false,
-      ability2: false,
-      ability3: false,
-      special: false,
-      dodge: false,
-    };
-  }, []);
+  const leaveActiveLocalState = useCallback(() => {
+    pendingSearchRef.current = null;
+    if (localMatchPhaseRef.current === 'IN_MATCH') {
+      sendWs({ type: 'leave_match' });
+    } else if (localMatchPhaseRef.current === 'SEARCHING') {
+      sendWs({ type: 'cancel_search' });
+    }
+    setLocalMatchPhase('IDLE');
+    setLocalMenuOpen(false);
+    setRematchState('idle');
+    setOpponentLeftReason(null);
+  }, [sendWs]);
 
   const handleReturnMainMenu = useCallback(() => {
     clearHeldInputs();
+    leaveActiveLocalState();
     engineRef.current.startDemoMode();
     setShowSettingsOverlay(false);
     setScreen('MAIN_MENU');
     setHud(engineRef.current.getHudSnapshot());
-  }, [clearHeldInputs]);
+  }, [clearHeldInputs, leaveActiveLocalState]);
 
   const handleReturnSetup = useCallback(() => {
     clearHeldInputs();
+    leaveActiveLocalState();
     engineRef.current.startDemoMode();
     setShowSettingsOverlay(false);
     setScreen('SETUP');
     setHud(engineRef.current.getHudSnapshot());
-  }, [clearHeldInputs]);
+  }, [clearHeldInputs, leaveActiveLocalState]);
+
+  const handleFindNewLocal = useCallback(() => {
+    clearHeldInputs();
+    if (localMatchPhaseRef.current === 'IN_MATCH') {
+      sendWs({ type: 'leave_match' });
+    }
+    engineRef.current.startDemoMode();
+    setMode('local');
+    setShowSettingsOverlay(false);
+    setScreen('SETUP');
+    setHud(engineRef.current.getHudSnapshot());
+    beginLocalSearch(p1Class, localPlayerName);
+  }, [clearHeldInputs, sendWs, beginLocalSearch, p1Class, localPlayerName]);
+
+  const handleRematch = useCallback(() => {
+    if (mode === 'local') {
+      if (rematchState === 'waiting') return;
+      setRematchState('waiting');
+      sendWs({ type: 'rematch' });
+      return;
+    }
+    handleStartFight();
+  }, [mode, rematchState, sendWs, handleStartFight]);
 
   const handleChangeDummyBehavior = useCallback((b: DummyBehavior) => {
     setDummyBehavior(b);
@@ -183,9 +457,13 @@ export default function App() {
   const handleTogglePause = useCallback(() => {
     if (screen !== 'COMBAT') return;
     clearHeldInputs();
+    if (mode === 'local') {
+      setLocalMenuOpen((prev) => !prev);
+      return;
+    }
     engineRef.current.togglePause();
     setHud(engineRef.current.getHudSnapshot());
-  }, [screen, clearHeldInputs]);
+  }, [screen, mode, clearHeldInputs]);
 
   const handleTriggerAbility = useCallback((slot: AbilitySlot) => {
     if (engineRef.current.phase !== 'FIGHTING') return;
@@ -198,20 +476,35 @@ export default function App() {
 
   const handleSkipReplay = useCallback(() => {
     if (engineRef.current.phase !== 'KO_REPLAY') return;
+    if (mode === 'local') {
+      sendWs({ type: 'skip_replay' });
+      return;
+    }
     engineRef.current.skipKoReplay();
     setHud(engineRef.current.getHudSnapshot());
-  }, []);
+  }, [mode, sendWs]);
 
   // Keyboard Listeners (WASD, Arrows, F, Q, 1/2/3/4, Shift/Space, Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+
       const code = e.code;
 
       if (screen === 'COMBAT' && engineRef.current.phase === 'KO_REPLAY') {
         if (code === 'Space' || code === 'Enter' || code === 'Escape') {
           e.preventDefault();
-          engineRef.current.skipKoReplay();
-          setHud(engineRef.current.getHudSnapshot());
+          if (modeRef.current === 'local') {
+            sendWs({ type: 'skip_replay' });
+          } else {
+            engineRef.current.skipKoReplay();
+            setHud(engineRef.current.getHudSnapshot());
+          }
         }
         return;
       }
@@ -223,8 +516,12 @@ export default function App() {
         }
         if (screen === 'COMBAT') {
           clearHeldInputs();
-          engineRef.current.togglePause();
-          setHud(engineRef.current.getHudSnapshot());
+          if (modeRef.current === 'local') {
+            setLocalMenuOpen((prev) => !prev);
+          } else {
+            engineRef.current.togglePause();
+            setHud(engineRef.current.getHudSnapshot());
+          }
         } else if (screen === 'HOW_TO_PLAY' || screen === 'SETTINGS') {
           setScreen('MAIN_MENU');
         }
@@ -280,7 +577,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, showSettingsOverlay, clearHeldInputs]);
+  }, [screen, showSettingsOverlay, clearHeldInputs, sendWs]);
 
   // Main 60fps 2D Canvas Game & Background Loop
   useEffect(() => {
@@ -308,28 +605,92 @@ export default function App() {
         }
 
         const keys = keysRef.current;
-        const p1Input: FighterInput = {
-          left: keys.has('KeyA') || keys.has('ArrowLeft'),
-          right: keys.has('KeyD') || keys.has('ArrowRight'),
-          jump: keys.has('KeyW') || keys.has('ArrowUp'),
-          crouch: keys.has('KeyS'),
-          block: keys.has('KeyF') || keys.has('ArrowDown'),
-          normalAttack: queuedRef.current.normalAttack,
-          ability1: queuedRef.current.ability1,
-          ability2: queuedRef.current.ability2,
-          ability3: queuedRef.current.ability3,
-          special: queuedRef.current.special,
-          dodge: queuedRef.current.dodge,
-        };
+        const isLiveLocalMatch =
+          screenRef.current === 'COMBAT' &&
+          modeRef.current === 'local' &&
+          localMatchPhaseRef.current === 'IN_MATCH';
 
-        queuedRef.current.normalAttack = false;
-        queuedRef.current.ability1 = false;
-        queuedRef.current.ability2 = false;
-        queuedRef.current.ability3 = false;
-        queuedRef.current.special = false;
-        queuedRef.current.dodge = false;
+        if (isLiveLocalMatch) {
+          const canControl =
+            engineRef.current.phase === 'FIGHTING' && !localMenuOpenRef.current;
+          const held: HeldState = canControl
+            ? {
+                left: keys.has('KeyA') || keys.has('ArrowLeft'),
+                right: keys.has('KeyD') || keys.has('ArrowRight'),
+                jump: keys.has('KeyW') || keys.has('ArrowUp'),
+                crouch: keys.has('KeyS'),
+                block: keys.has('KeyF') || keys.has('ArrowDown'),
+              }
+            : { ...EMPTY_HELD };
 
-        engineRef.current.step(dt, p1Input);
+          const edges = canControl
+            ? { ...queuedRef.current }
+            : {
+                normalAttack: false,
+                ability1: false,
+                ability2: false,
+                ability3: false,
+                special: false,
+                dodge: false,
+              };
+
+          queuedRef.current.normalAttack = false;
+          queuedRef.current.ability1 = false;
+          queuedRef.current.ability2 = false;
+          queuedRef.current.ability3 = false;
+          queuedRef.current.special = false;
+          queuedRef.current.dodge = false;
+
+          const prev = lastSentHeldRef.current;
+          const heldChanged =
+            held.left !== prev.left ||
+            held.right !== prev.right ||
+            held.jump !== prev.jump ||
+            held.crouch !== prev.crouch ||
+            held.block !== prev.block;
+          const hasEdges =
+            edges.normalAttack ||
+            edges.ability1 ||
+            edges.ability2 ||
+            edges.ability3 ||
+            edges.special ||
+            edges.dodge;
+
+          if (heldChanged || hasEdges || now - lastInputSentAtRef.current >= 100) {
+            lastSentHeldRef.current = held;
+            lastInputSentAtRef.current = now;
+            sendWs({ type: 'input', held, edges });
+          }
+        } else {
+          const p1Input: FighterInput = {
+            left: keys.has('KeyA') || keys.has('ArrowLeft'),
+            right: keys.has('KeyD') || keys.has('ArrowRight'),
+            jump: keys.has('KeyW') || keys.has('ArrowUp'),
+            crouch: keys.has('KeyS'),
+            block: keys.has('KeyF') || keys.has('ArrowDown'),
+            normalAttack: queuedRef.current.normalAttack,
+            ability1: queuedRef.current.ability1,
+            ability2: queuedRef.current.ability2,
+            ability3: queuedRef.current.ability3,
+            special: queuedRef.current.special,
+            dodge: queuedRef.current.dodge,
+          };
+
+          queuedRef.current.normalAttack = false;
+          queuedRef.current.ability1 = false;
+          queuedRef.current.ability2 = false;
+          queuedRef.current.ability3 = false;
+          queuedRef.current.special = false;
+          queuedRef.current.dodge = false;
+
+          engineRef.current.step(dt, p1Input);
+
+          hudTick += dt;
+          if (hudTick >= 1 / 30) {
+            hudTick = 0;
+            setHud(engineRef.current.getHudSnapshot());
+          }
+        }
 
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -342,12 +703,6 @@ export default function App() {
             arenaLoadedRef.current
           );
         }
-
-        hudTick += dt;
-        if (hudTick >= 1 / 30) {
-          hudTick = 0;
-          setHud(engineRef.current.getHudSnapshot());
-        }
       }
 
       rafId = requestAnimationFrame(tick);
@@ -355,14 +710,18 @@ export default function App() {
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, []);
+  }, [sendWs]);
 
   const handleCanvasMouseDown = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       if (screen !== 'COMBAT') return;
       if (engineRef.current.phase === 'KO_REPLAY') {
-        engineRef.current.skipKoReplay();
-        setHud(engineRef.current.getHudSnapshot());
+        if (mode === 'local') {
+          sendWs({ type: 'skip_replay' });
+        } else {
+          engineRef.current.skipKoReplay();
+          setHud(engineRef.current.getHudSnapshot());
+        }
         return;
       }
       if (engineRef.current.phase !== 'FIGHTING') return;
@@ -371,7 +730,7 @@ export default function App() {
         queuedRef.current.normalAttack = true;
       }
     },
-    [screen]
+    [screen, mode, sendWs]
   );
 
   return (
@@ -391,6 +750,11 @@ export default function App() {
           onPlay={() => {
             audioEngine.startMusic();
             setMode('versus');
+            setScreen('SETUP');
+          }}
+          onLocal={() => {
+            audioEngine.startMusic();
+            setMode('local');
             setScreen('SETUP');
           }}
           onPractice={() => {
@@ -422,13 +786,28 @@ export default function App() {
           p2Class={p2Class}
           difficulty={difficulty}
           dummyBehavior={dummyBehavior}
+          localPlayerName={localPlayerName}
+          localSearchingCount={localLobbyStatus.searchingCount}
+          localOnlineCount={localLobbyStatus.onlineCount}
           onSelectMode={setMode}
           onSelectP1={handleSelectP1}
           onSelectP2={setP2Class}
           onSelectDifficulty={setDifficulty}
           onSelectDummyBehavior={setDummyBehavior}
-          onBack={() => setScreen('MAIN_MENU')}
+          onChangeLocalPlayerName={handleChangeLocalPlayerName}
+          onBack={handleReturnMainMenu}
           onStartFight={handleStartFight}
+        />
+      )}
+
+      {localMatchPhase === 'SEARCHING' && (
+        <LocalSearchOverlay
+          playerClass={p1Class}
+          playerName={localPlayerName}
+          searchingCount={localLobbyStatus.searchingCount}
+          onlineCount={localLobbyStatus.onlineCount}
+          connected={localLobbyStatus.connected}
+          onCancel={handleCancelLocalSearch}
         />
       )}
 
@@ -437,6 +816,8 @@ export default function App() {
           <CombatHud
             hud={hud}
             difficulty={difficulty}
+            localSlot={localSlot}
+            localNames={localNames}
             muted={audioSettings.muted}
             onToggleMute={() => updateSettings({ muted: !audioSettings.muted })}
             onPause={handleTogglePause}
@@ -449,12 +830,20 @@ export default function App() {
             onResetDummy={handleResetPracticeDummy}
           />
 
-          {(hud.phase === 'PAUSED' || hud.phase === 'FINISHED') && (
+          {(hud.phase === 'PAUSED' ||
+            hud.phase === 'FINISHED' ||
+            (mode === 'local' && (localMenuOpen || Boolean(opponentLeftReason)))) && (
             <CombatModal
               hud={hud}
               difficulty={difficulty}
+              localSlot={localSlot}
+              localNames={localNames}
+              localMenuOpen={localMenuOpen}
+              rematchState={rematchState}
+              opponentLeftReason={opponentLeftReason}
               onResume={handleTogglePause}
-              onRematch={handleStartFight}
+              onRematch={handleRematch}
+              onFindNewLocal={handleFindNewLocal}
               onChangeSetup={handleReturnSetup}
               onOpenSettings={() => setShowSettingsOverlay(true)}
               onMainMenu={handleReturnMainMenu}

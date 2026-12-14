@@ -25,6 +25,8 @@ import { ClassPortrait } from './ClassPortrait';
 interface CombatHudProps {
   hud: HudSnapshot;
   difficulty: Difficulty;
+  localSlot?: 'p1' | 'p2';
+  localNames?: { p1: string; p2: string };
   muted: boolean;
   onToggleMute: () => void;
   onPause: () => void;
@@ -52,6 +54,7 @@ function HealthHeaderBar({
   const isWrestler = fighter.fighterClass === 'wrestler';
   const isBoneBreaker = fighter.fighterClass === 'bone_breaker';
   const isSkyAssassin = fighter.fighterClass === 'sky_assassin';
+  const isMomentumist = fighter.fighterClass === 'momentumist';
 
   const shieldPct = Math.max(
     0,
@@ -75,6 +78,10 @@ function HealthHeaderBar({
   const statusText =
     fighter.enragedRemaining > 0
       ? `ENRAGED ${fighter.enragedRemaining.toFixed(1)}s`
+      : fighter.treadmillSpeedRemaining > 0
+      ? `3x SPEED ${fighter.treadmillSpeedRemaining.toFixed(1)}s`
+      : fighter.chargeRemaining > 0
+      ? `CHARGE 2x ${fighter.chargeRemaining.toFixed(1)}s`
       : fighter.blackAuraRemaining > 0
       ? `SHADOW AURA ${fighter.blackAuraRemaining.toFixed(1)}s`
       : fighter.flooredRemaining > 0
@@ -132,6 +139,8 @@ function HealthHeaderBar({
                   ? 'text-slate-200'
                   : isSkyAssassin
                   ? 'text-purple-400'
+                  : isMomentumist
+                  ? 'text-sky-400'
                   : 'text-slate-100'
               }`}
             >
@@ -147,6 +156,8 @@ function HealthHeaderBar({
               className={
                 fighter.enragedRemaining > 0
                   ? 'text-red-400 font-bold'
+                  : fighter.treadmillSpeedRemaining > 0 || fighter.chargeRemaining > 0
+                  ? 'text-sky-400 font-bold'
                   : fighter.blackAuraRemaining > 0
                   ? 'text-slate-200 font-bold'
                   : fighter.flooredRemaining > 0
@@ -282,6 +293,7 @@ function FfaOpponentsBar({
           const isBoxer = bot.fighterClass === 'boxer';
           const isWrestler = bot.fighterClass === 'wrestler';
           const isBone = bot.fighterClass === 'bone_breaker';
+          const isMomentumist = bot.fighterClass === 'momentumist';
 
           return (
             <div
@@ -319,6 +331,8 @@ function FfaOpponentsBar({
                         ? 'text-slate-300'
                         : isSky
                         ? 'text-purple-400'
+                        : isMomentumist
+                        ? 'text-sky-400'
                         : 'text-slate-100'
                     }`}
                   >
@@ -411,6 +425,8 @@ function AbilityButton({
     ? 'border-slate-500/80 bg-slate-900/85 text-slate-100 hover:bg-slate-800/90'
     : fighterClass === 'sky_assassin'
     ? 'border-purple-500/70 bg-purple-950/50 text-purple-100 hover:bg-purple-900/60'
+    : fighterClass === 'momentumist'
+    ? 'border-sky-500/70 bg-slate-950/85 text-sky-100 hover:bg-blue-950/75'
     : 'border-emerald-500/70 bg-emerald-950/50 text-emerald-100 hover:bg-emerald-900/60';
 
   return (
@@ -446,6 +462,8 @@ function AbilityButton({
             ? 'bg-slate-700 text-white'
             : fighterClass === 'sky_assassin'
             ? 'bg-purple-600 text-white'
+            : fighterClass === 'momentumist'
+            ? 'bg-gradient-to-br from-blue-600 to-slate-900 text-white border border-sky-400/40'
             : 'bg-emerald-600 text-white'
         }`}
       >
@@ -487,6 +505,8 @@ function AbilityButton({
 export function CombatHud({
   hud,
   difficulty,
+  localSlot = 'p1',
+  localNames,
   muted,
   onToggleMute,
   onPause,
@@ -498,10 +518,17 @@ export function CombatHud({
   onResetCooldowns,
   onResetDummy,
 }: CombatHudProps) {
-  const p1Def = CLASS_DEFINITIONS[hud.p1.fighterClass];
+  const isLocal = hud.mode === 'local';
+  const myFighter = isLocal && localSlot === 'p2' ? hud.p2 : hud.p1;
+  const oppFighter = isLocal && localSlot === 'p2' ? hud.p1 : hud.p2;
+  const myDef = CLASS_DEFINITIONS[myFighter.fighterClass];
   const isReplay = hud.phase === 'KO_REPLAY';
   const isPractice = hud.practice.enabled;
-  const opponentFloored = hud.p2.flooredRemaining > 0.05;
+  const opponentFloored = oppFighter.flooredRemaining > 0.05;
+
+  const p1Sublabel = isLocal
+    ? `${localNames?.p1 || 'Player 1'} · ${localSlot === 'p1' ? 'YOU' : 'OPPONENT'}`
+    : 'Player 1 · YOU';
 
   const dummySublabel =
     hud.practice.dummyBehavior === 'idle'
@@ -509,6 +536,12 @@ export function CombatHud({
       : hud.practice.dummyBehavior === 'blocking'
       ? 'BLOCKING DUMMY'
       : 'ATTACKING DUMMY';
+
+  const p2Sublabel = isLocal
+    ? `${localNames?.p2 || 'Player 2'} · ${localSlot === 'p2' ? 'YOU' : 'OPPONENT'}`
+    : isPractice
+    ? dummySublabel
+    : `${difficulty.toUpperCase()} BOT`;
 
   return (
     <>
@@ -546,7 +579,7 @@ export function CombatHud({
           </div>
         ) : (
           <div className="max-w-[1360px] mx-auto flex items-start justify-between gap-3 sm:gap-6">
-            <HealthHeaderBar fighter={hud.p1} sublabel="Player 1 · YOU" alignRight={false} />
+            <HealthHeaderBar fighter={hud.p1} sublabel={p1Sublabel} alignRight={false} />
 
             {/* Center Match Timer & Controls */}
             <div className="flex flex-col items-center shrink-0 px-1">
@@ -556,7 +589,13 @@ export function CombatHud({
                 }`}
               >
                 <div className="font-mono-tabular text-2xl sm:text-3xl font-bold leading-none text-white">
-                  {isPractice ? '∞' : String(hud.timerSeconds).padStart(3, '0')}
+                  {isPractice
+                    ? '∞'
+                    : hud.mode === 'ffa'
+                    ? `${Math.floor(hud.timerSeconds / 60)}:${String(
+                        hud.timerSeconds % 60
+                      ).padStart(2, '0')}`
+                    : String(hud.timerSeconds).padStart(3, '0')}
                 </div>
                 <div
                   className={`text-[11px] mt-1 whitespace-nowrap ${
@@ -609,7 +648,7 @@ export function CombatHud({
             ) : (
               <HealthHeaderBar
                 fighter={hud.p2}
-                sublabel={isPractice ? dummySublabel : `${difficulty.toUpperCase()} BOT`}
+                sublabel={p2Sublabel}
                 alignRight={true}
               />
             )}
@@ -766,24 +805,24 @@ export function CombatHud({
         <footer className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 px-4 pb-3">
           <div className="max-w-[1220px] mx-auto flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {p1Def.abilities.map((ab) => (
+              {myDef.abilities.map((ab) => (
                 <AbilityButton
                   key={ab.slot}
                   ability={ab}
-                  remainingCooldown={hud.p1.cooldowns[ab.slot]}
-                  maxCooldown={hud.p1.maxCooldowns[ab.slot]}
-                  fighterClass={hud.p1.fighterClass}
+                  remainingCooldown={myFighter.cooldowns[ab.slot]}
+                  maxCooldown={myFighter.maxCooldowns[ab.slot]}
+                  fighterClass={myFighter.fighterClass}
                   requiresFlooredUnmet={
-                    hud.p1.fighterClass === 'wrestler' &&
+                    myFighter.fighterClass === 'wrestler' &&
                     ab.slot === 'special' &&
                     !opponentFloored
                   }
                   requiresFullFlowUnmet={
-                    hud.p1.fighterClass === 'bone_breaker' &&
+                    myFighter.fighterClass === 'bone_breaker' &&
                     ab.slot === 'special' &&
-                    hud.p1.flow < 100
+                    myFighter.flow < 100
                   }
-                  isBrokenHandLocked={hud.p1.brokenHandAbilities.includes(ab.slot)}
+                  isBrokenHandLocked={myFighter.brokenHandAbilities.includes(ab.slot)}
                   onClick={() => onTriggerAbility(ab.slot)}
                 />
               ))}

@@ -1,4 +1,4 @@
-import { AudioSettings } from './types';
+import type { AudioSettings, SfxEventItem } from './types.ts';
 
 class GameAudioEngine {
   private ctx: AudioContext | null = null;
@@ -7,6 +7,7 @@ class GameAudioEngine {
   private musicTimer: number | null = null;
   private musicStep = 0;
   private musicPlaying = false;
+  private captureQueue: SfxEventItem[] | null = null;
 
   private settings: AudioSettings = {
     sfxVolume: 0.75,
@@ -23,6 +24,64 @@ class GameAudioEngine {
     this.settings = { ...this.settings, ...next };
     this.applyGains();
     return this.getSettings();
+  }
+
+  public beginCapture(queue: SfxEventItem[]): void {
+    this.captureQueue = queue;
+  }
+
+  public endCapture(): void {
+    this.captureQueue = null;
+  }
+
+  public playSfxEvent(ev: SfxEventItem): void {
+    switch (ev.name) {
+      case 'ringBell':
+        this.playRingBell();
+        break;
+      case 'whoosh':
+        this.playWhoosh(ev.arg ?? 1);
+        break;
+      case 'normalPunch':
+        this.playNormalPunch();
+        break;
+      case 'heavyPunch':
+        this.playHeavyPunch();
+        break;
+      case 'barrageHit':
+        this.playBarrageHit(ev.arg ?? 1);
+        break;
+      case 'kick':
+        this.playKick();
+        break;
+      case 'knifeSlice':
+        this.playKnifeSlice();
+        break;
+      case 'block':
+        this.playBlock();
+        break;
+      case 'dodge':
+        this.playDodge();
+        break;
+      case 'counterSuccess':
+        this.playCounterSuccess();
+        break;
+      case 'enragement':
+        this.playEnragement();
+        break;
+      case 'stun':
+        this.playStun();
+        break;
+      case 'knockoutShockwave':
+        this.playKnockoutShockwave();
+        break;
+      case 'knockoutCrash':
+        this.playKnockoutCrash();
+        break;
+      case 'victory':
+        this.playVictory(Boolean(ev.argBool));
+        break;
+    }
   }
 
   private ensureContext(): AudioContext | null {
@@ -133,6 +192,10 @@ class GameAudioEngine {
   }
 
   public playWhoosh(pitch = 1): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'whoosh', arg: pitch });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -156,18 +219,34 @@ class GameAudioEngine {
   }
 
   public playNormalPunch(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'normalPunch' });
+      return;
+    }
     this.playImpact(180, 0.28, 0.12, 1100);
   }
 
   public playHeavyPunch(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'heavyPunch' });
+      return;
+    }
     this.playImpact(135, 0.48, 0.22, 1600);
   }
 
   public playBarrageHit(step: number): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'barrageHit', arg: step });
+      return;
+    }
     this.playImpact(170 + step * 25, 0.34, 0.14, 1350);
   }
 
   public playKick(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'kick' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -192,6 +271,10 @@ class GameAudioEngine {
   }
 
   public playKnifeSlice(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'knifeSlice' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -249,6 +332,10 @@ class GameAudioEngine {
   }
 
   public playBlock(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'block' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -267,6 +354,10 @@ class GameAudioEngine {
   }
 
   public playDodge(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'dodge' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -284,6 +375,10 @@ class GameAudioEngine {
   }
 
   public playCounterSuccess(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'counterSuccess' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -304,6 +399,10 @@ class GameAudioEngine {
   }
 
   public playStun(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'stun' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -322,6 +421,10 @@ class GameAudioEngine {
   }
 
   public playEnragement(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'enragement' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -348,6 +451,10 @@ class GameAudioEngine {
   }
 
   public playKnockoutShockwave(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'knockoutShockwave' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     this.playImpact(110, 0.58, 0.32, 2200);
@@ -366,10 +473,18 @@ class GameAudioEngine {
   }
 
   public playKnockoutCrash(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'knockoutCrash' });
+      return;
+    }
     this.playImpact(95, 0.55, 0.36, 1500);
   }
 
   public playRingBell(): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'ringBell' });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;
@@ -389,6 +504,10 @@ class GameAudioEngine {
   }
 
   public playVictory(won: boolean): void {
+    if (this.captureQueue) {
+      this.captureQueue.push({ name: 'victory', argBool: won });
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
     const now = ctx.currentTime;

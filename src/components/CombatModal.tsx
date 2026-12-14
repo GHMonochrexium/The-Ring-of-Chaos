@@ -4,8 +4,14 @@ import { ClassPortrait } from './ClassPortrait';
 interface CombatModalProps {
   hud: HudSnapshot;
   difficulty: Difficulty;
+  localSlot?: 'p1' | 'p2';
+  localNames?: { p1: string; p2: string };
+  localMenuOpen?: boolean;
+  rematchState?: 'idle' | 'waiting' | 'opponent_ready';
+  opponentLeftReason?: string | null;
   onResume: () => void;
   onRematch: () => void;
+  onFindNewLocal?: () => void;
   onChangeSetup: () => void;
   onOpenSettings: () => void;
   onMainMenu: () => void;
@@ -14,22 +20,67 @@ interface CombatModalProps {
 export function CombatModal({
   hud,
   difficulty,
+  localSlot = 'p1',
+  localNames,
+  localMenuOpen = false,
+  rematchState = 'idle',
+  opponentLeftReason = null,
   onResume,
   onRematch,
+  onFindNewLocal,
   onChangeSetup,
   onOpenSettings,
   onMainMenu,
 }: CombatModalProps) {
-  if (hud.phase === 'PAUSED') {
+  const isLocal = hud.mode === 'local';
+
+  if (isLocal && opponentLeftReason) {
+    return (
+      <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/82 backdrop-blur-xs p-4">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-lg p-6 sm:p-8 shadow-2xl">
+          <div className="text-xs font-bold tracking-wide text-amber-400">
+            LOCAL MATCH ENDED
+          </div>
+          <h2 className="font-display text-3xl font-extrabold text-white mt-1">
+            Opponent Disconnected
+          </h2>
+          <p className="text-sm text-slate-300 mt-2">{opponentLeftReason}</p>
+
+          <div className="flex flex-col sm:flex-row items-center gap-3 mt-6">
+            {onFindNewLocal && (
+              <button
+                type="button"
+                onClick={onFindNewLocal}
+                className="w-full sm:flex-1 py-3 px-4 rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm whitespace-nowrap transition-colors cursor-pointer"
+              >
+                SEARCH NEW MATCH
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onMainMenu}
+              className="w-full sm:flex-1 py-3 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm whitespace-nowrap transition-colors cursor-pointer"
+            >
+              MAIN MENU
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (hud.phase === 'PAUSED' || (isLocal && localMenuOpen && hud.phase !== 'FINISHED')) {
     const isPractice = hud.mode === 'practice';
     return (
       <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/78 backdrop-blur-xs p-4">
         <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-lg p-6 shadow-2xl">
           <h2 className="font-display text-3xl font-bold text-white">
-            {isPractice ? 'Practice Paused' : 'Match Paused'}
+            {isLocal ? 'Local Match Menu' : isPractice ? 'Practice Paused' : 'Match Paused'}
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            {isPractice
+            {isLocal
+              ? `${localNames?.p1 || 'Player 1'} (${hud.p1.name}) vs ${localNames?.p2 || 'Player 2'} (${hud.p2.name}) · Live Match`
+              : isPractice
               ? `${hud.p1.name} vs ${hud.p2.name} (${hud.practice.dummyBehavior.toUpperCase()} DUMMY)`
               : `${hud.p1.name} vs ${hud.p2.name} (${difficulty.toUpperCase()} BOT)`}
           </p>
@@ -40,21 +91,27 @@ export function CombatModal({
               onClick={onResume}
               className="w-full py-2.5 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-sm transition-colors cursor-pointer"
             >
-              {isPractice ? 'Resume Training' : 'Resume Fight'}
+              Resume Fight
             </button>
-            <button
-              type="button"
-              onClick={onRematch}
-              className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors cursor-pointer"
-            >
-              {isPractice ? 'Reset Training Area' : 'Restart Match'}
-            </button>
+            {!isLocal && (
+              <button
+                type="button"
+                onClick={onRematch}
+                className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors cursor-pointer"
+              >
+                {isPractice ? 'Reset Training Area' : 'Restart Match'}
+              </button>
+            )}
             <button
               type="button"
               onClick={onChangeSetup}
               className="w-full py-2.5 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-medium text-sm transition-colors cursor-pointer"
             >
-              {isPractice ? 'Change Class / Dummy' : 'Change Setup'}
+              {isLocal
+                ? 'Find New Local Opponent'
+                : isPractice
+                ? 'Change Class / Dummy'
+                : 'Change Setup'}
             </button>
             <button
               type="button"
@@ -77,10 +134,25 @@ export function CombatModal({
   }
 
   if (hud.phase === 'FINISHED') {
+    const mySlot = isLocal ? localSlot : 'p1';
     const isDraw = hud.winner === 'draw';
-    const playerWon = hud.winner === 'p1';
-    const showcase = playerWon ? hud.p1 : hud.p2;
+    const playerWon = hud.winner === mySlot;
+    const myStats = mySlot === 'p2' ? hud.p2.stats : hud.p1.stats;
+    const showcase = isDraw
+      ? mySlot === 'p2'
+        ? hud.p2
+        : hud.p1
+      : hud.winner === 'p1'
+      ? hud.p1
+      : hud.p2;
     const def = CLASS_DEFINITIONS[showcase.fighterClass];
+    const winnerLabel = isLocal
+      ? hud.winner === 'p1'
+        ? `${localNames?.p1 || 'Player 1'} (${def.name}) Wins!`
+        : `${localNames?.p2 || 'Player 2'} (${def.name}) Wins!`
+      : playerWon
+      ? `${def.name} Wins!`
+      : `${def.name} Bot Wins`;
 
     return (
       <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/82 backdrop-blur-xs p-4">
@@ -105,11 +177,7 @@ export function CombatModal({
                 {isDraw ? 'DRAW MATCH' : playerWon ? 'VICTORY' : 'DEFEAT'}
               </div>
               <h2 className="font-display text-4xl font-extrabold text-white mt-0.5">
-                {isDraw
-                  ? 'Double Knockout'
-                  : playerWon
-                  ? `${def.name} Wins!`
-                  : `${def.name} Bot Wins`}
+                {isDraw ? 'Double Knockout' : winnerLabel}
               </h2>
               <div className="text-xs text-slate-400 mt-1">
                 Remaining HP: {hud.p1.hp} HP vs {hud.p2.hp} HP
@@ -121,25 +189,25 @@ export function CombatModal({
             <div>
               <div className="text-xs text-slate-400">Damage Dealt</div>
               <div className="font-mono-tabular text-xl font-bold text-white mt-1">
-                {hud.p1.stats.damageDealt} HP
+                {myStats.damageDealt} HP
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-400">Abilities Hit</div>
               <div className="font-mono-tabular text-xl font-bold text-white mt-1">
-                {hud.p1.stats.abilitiesLanded}
+                {myStats.abilitiesLanded}
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-400">Counters</div>
               <div className="font-mono-tabular text-xl font-bold text-white mt-1">
-                {hud.p1.stats.countersSucceeded}
+                {myStats.countersSucceeded}
               </div>
             </div>
             <div>
               <div className="text-xs text-slate-400">Blocked</div>
               <div className="font-mono-tabular text-xl font-bold text-white mt-1">
-                {hud.p1.stats.attacksBlocked}
+                {myStats.attacksBlocked}
               </div>
             </div>
           </div>
@@ -147,11 +215,33 @@ export function CombatModal({
           <div className="flex flex-col sm:flex-row items-center gap-3 mt-6">
             <button
               type="button"
+              disabled={isLocal && rematchState === 'waiting'}
               onClick={onRematch}
-              className="w-full sm:flex-1 py-3 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm whitespace-nowrap transition-colors cursor-pointer"
+              className={`w-full sm:flex-1 py-3 px-4 rounded-md font-bold text-sm whitespace-nowrap transition-colors ${
+                isLocal && rematchState === 'waiting'
+                  ? 'bg-amber-500/40 text-amber-200 cursor-wait'
+                  : isLocal && rematchState === 'opponent_ready'
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+              }`}
             >
-              REMATCH
+              {isLocal
+                ? rematchState === 'waiting'
+                  ? 'WAITING FOR RIVAL...'
+                  : rematchState === 'opponent_ready'
+                  ? 'ACCEPT REMATCH!'
+                  : 'REMATCH'
+                : 'REMATCH'}
             </button>
+            {isLocal && onFindNewLocal && (
+              <button
+                type="button"
+                onClick={onFindNewLocal}
+                className="w-full sm:flex-1 py-3 px-4 rounded-md bg-slate-800 hover:bg-slate-700 text-white font-semibold text-sm whitespace-nowrap transition-colors cursor-pointer"
+              >
+                NEW OPPONENT
+              </button>
+            )}
             <button
               type="button"
               onClick={onMainMenu}
@@ -167,3 +257,4 @@ export function CombatModal({
 
   return null;
 }
+

@@ -1,7 +1,8 @@
-import { BookOpen, Play, Settings, Target } from 'lucide-react';
+import { BookOpen, Play, Settings, Target, Users } from 'lucide-react';
 
 interface MainMenuProps {
   onPlay: () => void;
+  onLocal: () => void;
   onPractice: () => void;
   onHowToPlay: () => void;
   onSettings: () => void;
@@ -9,6 +10,7 @@ interface MainMenuProps {
 
 export function MainMenu({
   onPlay,
+  onLocal,
   onPractice,
   onHowToPlay,
   onSettings,
@@ -21,7 +23,7 @@ export function MainMenu({
           2D Side-View Championship Fighter
         </span>
         <span className="text-slate-400 hidden sm:inline">
-          Boxer, Karate, Wrestler, Bone Breaker &amp; Sky Assassin · 1v1, 4-Way FFA &amp; Practice
+          Boxer, Karate, Wrestler, Bone Breaker, Sky Assassin &amp; Momentumist · 1v1, Local 2P, 4-Way FFA &amp; Practice
         </span>
       </div>
 
@@ -44,6 +46,15 @@ export function MainMenu({
           >
             <Play className="w-4 h-4 fill-current" />
             <span>PLAY</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onLocal}
+            className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm tracking-wide whitespace-nowrap shrink-0 transition-colors cursor-pointer shadow-lg"
+          >
+            <Users className="w-4 h-4" />
+            <span>LOCAL 2P</span>
           </button>
 
           <button
@@ -94,6 +105,10 @@ export function MainMenu({
           ·
         </span>
         <span>Sky Assassin: Aerial · Air Dash · Sky Teleport · Sneakish Dagger</span>
+        <span aria-hidden="true" className="text-slate-600">
+          ·
+        </span>
+        <span>Momentumist: Charge · Momentumal Dash · Human Treadmill · Obliteration Ram</span>
       </div>
     </div>
   );

@@ -1,10 +1,20 @@
-import { audioEngine } from './audio';
-import { getActiveLimbWorldPos, renderFighter2D } from './fighterRenderer';
+import { audioEngine } from './audio.ts';
+import { getActiveLimbWorldPos, renderFighter2D } from './fighterRenderer.ts';
 import {
   ARENA_LEFT_BOUND,
   ARENA_RIGHT_BOUND,
-  AbilitySlot,
   CLASS_DEFINITIONS,
+  FFA_MATCH_DURATION_SECONDS,
+  GRAVITY,
+  MATCH_DURATION_SECONDS,
+  MAX_HP,
+  MAX_SHIELD,
+  SHIELD_DECAY_PER_SEC,
+  SHIELD_REPAIR_PER_SEC,
+  STAGE_WIDTH,
+} from './types.ts';
+import type {
+  AbilitySlot,
   Camera2D,
   CombatCallout,
   Difficulty,
@@ -12,30 +22,25 @@ import {
   FighterClass,
   FighterInput,
   FighterState,
-  GRAVITY,
   GameMode,
   HudSnapshot,
   ImpactFlash,
-  MATCH_DURATION_SECONDS,
-  MAX_HP,
-  MAX_SHIELD,
   MatchPhase,
+  MultiplayerStateFrame,
   ReplayFighterFrame,
   ReplayFrame,
-  SHIELD_DECAY_PER_SEC,
-  SHIELD_REPAIR_PER_SEC,
-  STAGE_WIDTH,
+  SfxEventItem,
   ShockwaveRing,
   SlashEffect,
   VfxParticle,
-} from './types';
+} from './types.ts';
 import {
   FLOOR_VIRTUAL_Y,
   VIRTUAL_HEIGHT,
   renderArenaBackground,
   renderArenaVfx,
   renderCinematicReplayOverlay,
-} from './vfxRenderer';
+} from './vfxRenderer.ts';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -59,7 +64,7 @@ function getFighterMaxHp(thisClass: FighterClass, otherClassesInMatch: FighterCl
 
 
 function getRandomDemoPair(): [FighterClass, FighterClass] {
-  const classes: FighterClass[] = ['boxer', 'karate', 'wrestler', 'bone_breaker', 'sky_assassin'];
+  const classes: FighterClass[] = ['boxer', 'karate', 'wrestler', 'bone_breaker', 'sky_assassin', 'momentumist'];
   const i1 = Math.floor(Math.random() * classes.length);
   const c1 = classes[i1];
   classes.splice(i1, 1);
@@ -116,6 +121,10 @@ function createFighter(
     quickPunchCount: 0,
     flooredTimer: 0,
     enragedTimer: 0,
+    chargeTimer: 0,
+    treadmillSpeedTimer: 0,
+    momentumSpeed: 0,
+    momentumDashResets: 0,
     flow: fighterClass === 'bone_breaker' ? 50 : 0,
     blackAuraTimer: 0,
     brokenHandAbilities: [],
@@ -178,6 +187,7 @@ export class CombatEngine {
   public bannerSubtext: string | null = null;
   public winner: 'p1' | 'p2' | 'draw' | null = null;
   public demoMode = true;
+  public localYouSlot: 'p1' | 'p2' = 'p1';
 
   private introTimer = 0;
   private pausedFromPhase: 'INTRO' | 'FIGHTING' = 'FIGHTING';
@@ -185,6 +195,7 @@ export class CombatEngine {
   private hitstopTimer = 0;
   private afterimageTick = 0;
   private screenShakeEnabled = true;
+  private syncedReplayProgress = 0;
 
   private eventToast: { text: string; color: string; id: number } | null = null;
   private toastCounter = 0;
@@ -279,6 +290,16 @@ export class CombatEngine {
     this.clearVfx();
   }
 
+  public startLocalMatch(
+    p1Class: FighterClass,
+    p2Class: FighterClass,
+    youSlot: 'p1' | 'p2' = 'p1'
+  ): void {
+    this.localYouSlot = youSlot;
+    this.syncedReplayProgress = 0;
+    this.startMatch(p1Class, p2Class, 'normal', 'local');
+  }
+
   public startMatch(
     p1Class: FighterClass,
     p2Class: FighterClass,
@@ -289,8 +310,11 @@ export class CombatEngine {
     this.mode = mode;
     this.instantCooldowns = false;
     this.difficulty = difficulty;
+    if (mode !== 'local') {
+      this.localYouSlot = 'p1';
+    }
 
-    const allClasses: FighterClass[] = ['boxer', 'karate', 'wrestler', 'bone_breaker', 'sky_assassin'];
+    const allClasses: FighterClass[] = ['boxer', 'karate', 'wrestler', 'bone_breaker', 'sky_assassin', 'momentumist'];
     const getRandomOther = (exclude: FighterClass[]) => {
       const filtered = allClasses.filter(c => !exclude.includes(c));
       const pool = filtered.length > 0 ? filtered : allClasses;
@@ -329,7 +353,7 @@ export class CombatEngine {
     this.p3 = this.fighters[2];
     this.p4 = this.fighters[3];
 
-    this.timerSeconds = MATCH_DURATION_SECONDS;
+    this.timerSeconds = mode === 'ffa' ? FFA_MATCH_DURATION_SECONDS : MATCH_DURATION_SECONDS;
     this.phase = 'INTRO';
     this.introTimer = 1.45;
     this.bannerText = 'READY';
@@ -459,11 +483,13 @@ export class CombatEngine {
     this.p1.cooldowns.ability2 = 0;
     this.p1.cooldowns.ability3 = 0;
     this.p1.cooldowns.special = 0;
+    this.p1.momentumDashResets = 0;
     this.p2.cooldowns.normal = 0;
     this.p2.cooldowns.ability1 = 0;
     this.p2.cooldowns.ability2 = 0;
     this.p2.cooldowns.ability3 = 0;
     this.p2.cooldowns.special = 0;
+    this.p2.momentumDashResets = 0;
     if (announce) {
       this.pushToast('COOLDOWNS RESET', '#38BDF8');
     }
@@ -518,7 +544,19 @@ export class CombatEngine {
     this.toastTimer = 2.1;
   }
 
-  public step(dtRaw: number, p1Input: FighterInput): void {
+  public stepMultiplayer(
+    dtRaw: number,
+    p1Input: FighterInput,
+    p2Input: FighterInput
+  ): void {
+    this.step(dtRaw, p1Input, p2Input);
+  }
+
+  public step(
+    dtRaw: number,
+    p1Input: FighterInput,
+    p2OverrideInput?: FighterInput
+  ): void {
     const dt = Math.min(0.05, Math.max(0.001, dtRaw));
     if (this.phase === 'PAUSED') return;
 
@@ -571,7 +609,7 @@ export class CombatEngine {
     }
 
     // Active FIGHTING loop
-    if (!this.demoMode && (this.mode === 'versus' || this.mode === 'ffa')) {
+    if (!this.demoMode && (this.mode === 'versus' || this.mode === 'ffa' || this.mode === 'local')) {
       if (!this.koPendingReplay) {
         this.timerSeconds = Math.max(0, this.timerSeconds - dt);
         if (this.timerSeconds <= 0) {
@@ -603,14 +641,14 @@ export class CombatEngine {
     // Handle active Knockout or Wrestler Grapple Cinematic orchestration if running
     if (this.fighters.some((f) => f.knockoutCinematic.active)) {
       this.stepKnockoutCinematic(dt);
-      if (!this.demoMode && this.mode === 'versus') this.recordReplayFrame();
+      if (!this.demoMode && (this.mode === 'versus' || this.mode === 'local')) this.recordReplayFrame();
       this.stepPracticeMaintenance(dt);
       return;
     }
 
     if (this.fighters.some((f) => f.grappleCinematic.active)) {
       this.stepWrestlerGrapple(dt);
-      if (!this.demoMode && this.mode === 'versus' && this.phase === 'FIGHTING') {
+      if (!this.demoMode && (this.mode === 'versus' || this.mode === 'local') && this.phase === 'FIGHTING') {
         this.recordReplayFrame();
       }
       this.stepPracticeMaintenance(dt);
@@ -647,6 +685,8 @@ export class CombatEngine {
       } else {
         input = this.koPendingReplay
           ? neutralInput
+          : p2OverrideInput !== undefined
+          ? p2OverrideInput
           : this.mode === 'practice' && !this.demoMode
           ? this.computeDummyInput(f, this.p1, dt)
           : this.computeAiInput(f, nearestOpp, this.difficulty, dt);
@@ -666,14 +706,14 @@ export class CombatEngine {
       }
     }
 
-    if (!this.demoMode && this.mode === 'versus') {
+    if (!this.demoMode && (this.mode === 'versus' || this.mode === 'local')) {
       this.recordReplayFrame();
     }
 
     this.stepPracticeMaintenance(dt);
 
     // Notify player when Special becomes ready after cooldown
-    if (!this.demoMode) {
+    if (!this.demoMode && this.mode !== 'local') {
       const p1SpecialAvailable =
         this.p1.cooldowns.special <= 0 &&
         (this.p1.fighterClass !== 'bone_breaker' || this.p1.flow >= 100);
@@ -722,7 +762,7 @@ export class CombatEngine {
       }
     } else if (
       !this.demoMode &&
-      this.mode === 'versus' &&
+      (this.mode === 'versus' || this.mode === 'local') &&
       !this.p1.knockoutCinematic.active &&
       !this.p2.knockoutCinematic.active &&
       !this.p1.grappleCinematic.active &&
@@ -770,6 +810,14 @@ export class CombatEngine {
       f.cooldowns.ability1 = 0;
     }
     f.cooldowns.ability2 = Math.max(0, f.cooldowns.ability2 - dt);
+    if (
+      f.fighterClass === 'momentumist' &&
+      f.animState !== 'ABILITY_2' &&
+      f.cooldowns.ability2 > 0.6 &&
+      f.momentumDashResets > 0
+    ) {
+      f.momentumDashResets = 0;
+    }
     f.cooldowns.ability3 = Math.max(0, f.cooldowns.ability3 - dt);
     f.cooldowns.special = Math.max(0, f.cooldowns.special - dt);
 
@@ -852,6 +900,45 @@ export class CombatEngine {
           color: Math.random() > 0.35 ? 'rgba(15, 23, 42, 0.85)' : 'rgba(148, 163, 184, 0.5)',
           gravity: -35,
           kind: 'smoke',
+        });
+      }
+    }
+
+    // Momentumist Charge (2x speed, 5s) & Human Treadmill (3x speed) dark bluish-blackish aura
+    if (f.chargeTimer > 0) {
+      f.chargeTimer = Math.max(0, f.chargeTimer - dt);
+      if (Math.random() < dt * 28) {
+        this.particles.push({
+          x: f.x + (Math.random() - 0.5) * 46,
+          y: f.y + 10 + Math.random() * 112,
+          vx: (Math.random() - 0.5) * 55 - f.vx * 0.14,
+          vy: 55 + Math.random() * 85,
+          size: 3 + Math.random() * 3.5,
+          life: 0.34,
+          maxLife: 0.34,
+          color: Math.random() > 0.45 ? '#1E3A8A' : Math.random() > 0.4 ? '#020617' : '#38BDF8',
+          gravity: -40,
+          kind: 'ember',
+        });
+      }
+      if (f.chargeTimer === 0 && f.slot === 'p1') {
+        this.pushToast('Charge Aura Ended', '#94A3B8');
+      }
+    }
+    if (f.treadmillSpeedTimer > 0) {
+      f.treadmillSpeedTimer = Math.max(0, f.treadmillSpeedTimer - dt);
+      if (Math.random() < dt * 30) {
+        this.particles.push({
+          x: f.x + (Math.random() - 0.5) * 42,
+          y: f.y + 8 + Math.random() * 105,
+          vx: -f.vx * 0.22 + (Math.random() - 0.5) * 40,
+          vy: 45 + Math.random() * 75,
+          size: 2.5 + Math.random() * 2.5,
+          life: 0.28,
+          maxLife: 0.28,
+          color: Math.random() > 0.4 ? '#3B82F6' : '#0F172A',
+          gravity: 0,
+          kind: 'spark',
         });
       }
     }
@@ -943,10 +1030,18 @@ export class CombatEngine {
       f.stateDuration = 0;
     }
 
-    const animSpeed = f.enragedTimer > 0 ? 1.45 : 1.0;
+    const animSpeed = f.enragedTimer > 0 || f.chargeTimer > 0 || f.treadmillSpeedTimer > 0 ? 1.45 : 1.0;
     const flowSpeedMult =
       f.fighterClass === 'bone_breaker' ? 0.85 + (f.flow / 100) * 0.7 : 1.0;
-    const moveMult = (f.enragedTimer > 0 ? 2.0 : 1.0) * flowSpeedMult;
+    const momentumSpeedMult =
+      f.treadmillSpeedTimer > 0 && f.chargeTimer > 0
+        ? 3.5
+        : f.treadmillSpeedTimer > 0
+        ? 3.0
+        : f.chargeTimer > 0
+        ? 2.0
+        : 1.0;
+    const moveMult = (f.enragedTimer > 0 ? 2.0 : 1.0) * flowSpeedMult * momentumSpeedMult;
 
     const canCastAbility = isGrounded || f.fighterClass === 'sky_assassin';
 
@@ -1027,6 +1122,15 @@ export class CombatEngine {
             this.spawnCallout(f.x, f.y + 136, 'SKY TELEPORT!', '#C084FC', 1.1);
             if (f.slot === 'p1') this.pushToast('SKY TELEPORT!', def.accentHex);
             audioEngine.playDodge();
+          } else if (f.fighterClass === 'momentumist') {
+            // Human Treadmill: melee engage lunge -> 2 punches, uppercut, axe kick, 3s treadmill run, throw + 3x speed
+            f.animState = 'ABILITY_3_EXECUTE';
+            f.stateTime = 0;
+            f.stateDuration = 0.44;
+            f.hitsDeliveredInMove = 0;
+            f.vx = f.facing * Math.max(290, 260 * momentumSpeedMult);
+            if (f.slot === 'p1') this.pushToast('HUMAN TREADMILL!', def.accentHex);
+            audioEngine.playWhoosh(0.95);
           } else {
             f.animState = 'ABILITY_3_STANCE';
             f.stateTime = 0;
@@ -1057,6 +1161,28 @@ export class CombatEngine {
             f.vx = dashDir * 1380;
             if (!isGrounded) f.vy = 0;
             this.spawnFlash(f.x, f.y + 64, 40, '#9333EA', 7);
+            this.spawnDust(f.x, f.y, 6);
+            audioEngine.playDodge();
+          } else if (f.fighterClass === 'momentumist') {
+            // Momentumal Dash: 2x normal dash range; hitting an enemy stuns 1s, deals 10-20 speed-scaled DMG, resets CD to 0.5s
+            const dashDir: 1 | -1 = input.left ? -1 : input.right ? 1 : f.facing;
+            f.facing = dashDir;
+            f.animState = 'ABILITY_2';
+            f.stateTime = 0;
+            f.stateDuration = 0.26;
+            f.invulnTimer = 0.24;
+            f.hitsDeliveredInMove = 0;
+            const dashSpeed =
+              f.treadmillSpeedTimer > 0
+                ? 2000
+                : f.chargeTimer > 0
+                ? 1690
+                : 1380;
+            f.vx = dashDir * dashSpeed;
+            f.momentumSpeed = dashSpeed;
+            if (!isGrounded) f.vy = 0;
+            this.spawnFlash(f.x, f.y + 64, 42, '#2563EB', 8);
+            this.spawnShockwave(f.x, f.y + 52, 10, 82, '#38BDF8', 'vertical', 3.5);
             this.spawnDust(f.x, f.y, 6);
             audioEngine.playDodge();
           } else {
@@ -1133,6 +1259,18 @@ export class CombatEngine {
             }
             if (f.slot === 'p1') this.pushToast('AERIAL!', def.accentHex);
             audioEngine.playWhoosh(0.85);
+          } else if (f.fighterClass === 'momentumist') {
+            // Charge: 2x speed & dark bluish-blackish aura for 5 seconds
+            f.animState = 'ABILITY_1';
+            f.stateTime = 0;
+            f.stateDuration = 0.28;
+            f.hitsDeliveredInMove = 1;
+            f.chargeTimer = 5.0;
+            this.spawnShockwave(f.x, f.y + 12, 14, 155, '#1D4ED8', 'ground', 5);
+            this.spawnFlash(f.x, f.y + 72, 62, '#2563EB', 10);
+            this.spawnCallout(f.x, f.y + 158, 'CHARGE! 2x SPEED', '#60A5FA', 1.2);
+            if (f.slot === 'p1') this.pushToast('CHARGE! 2x SPEED & AURA (5s)', '#2563EB');
+            audioEngine.playEnragement();
           } else {
             if (f.fighterClass === 'bone_breaker') {
               f.flow = Math.max(0, f.flow - 25);
@@ -1162,6 +1300,17 @@ export class CombatEngine {
         f.stateTime = 0;
         f.subStep += 1;
         f.hitsDeliveredInMove = 0;
+        if (f.fighterClass === 'momentumist') {
+          const speedFloor =
+            f.treadmillSpeedTimer > 0 && f.chargeTimer > 0
+              ? 750
+              : f.treadmillSpeedTimer > 0
+              ? 690
+              : f.chargeTimer > 0
+              ? 540
+              : 0;
+          f.momentumSpeed = Math.max(Math.abs(f.vx), speedFloor);
+        }
         if (f.fighterClass === 'sky_assassin' && !isGrounded) {
           f.skyDiveStartY = f.y;
           f.stateDuration = 0.5 / animSpeed;
@@ -1172,7 +1321,13 @@ export class CombatEngine {
         } else {
           f.skyDiveStartY = 0;
           f.stateDuration = (f.fighterClass === 'boxer' ? 0.3 : 0.32) / animSpeed;
-          if (isGrounded) f.vx = f.facing * 75;
+          if (isGrounded) {
+            if (f.fighterClass === 'momentumist') {
+              f.vx = Math.abs(f.vx) > 40 ? f.vx * 0.72 : f.facing * 75;
+            } else {
+              f.vx = f.facing * 75;
+            }
+          }
         }
         audioEngine.playWhoosh(1.22);
       }
@@ -1236,7 +1391,7 @@ export class CombatEngine {
       if (
         isGrounded &&
         f.animState !== 'DODGE' &&
-        !(f.fighterClass === 'sky_assassin' && f.animState === 'ABILITY_2')
+        !((f.fighterClass === 'sky_assassin' || f.fighterClass === 'momentumist') && f.animState === 'ABILITY_2')
       ) {
         f.vx *= Math.pow(0.004, dt);
       }
@@ -1249,7 +1404,9 @@ export class CombatEngine {
 
   private applyGravityAndBounds(f: FighterState, dt: number): void {
     f.x += f.vx * dt;
-    const airDashHover = f.fighterClass === 'sky_assassin' && f.animState === 'ABILITY_2';
+    const airDashHover =
+      (f.fighterClass === 'sky_assassin' || f.fighterClass === 'momentumist') &&
+      f.animState === 'ABILITY_2';
     if (!airDashHover && (f.y > 0 || f.vy !== 0)) {
       f.y += f.vy * dt;
       f.vy -= GRAVITY * dt;
@@ -1378,6 +1535,9 @@ export class CombatEngine {
       this.spawnCallout(tx, defender.y + 154, 'SNEAKISH DAGGER! -5 (5/s)', '#C084FC', 1.2);
       this.pushToast('SNEAKISH DAGGER! 5 DMG/sec (100 Cap)', '#A855F7');
       audioEngine.playKnifeSlice();
+    } else if (attacker.fighterClass === 'momentumist') {
+      // Momentumist Special: OBLITERATION RAM (Full Moon Cinematic!)
+      this.beginObliterationRam(attacker, defender);
     } else {
       // Karate Special: ENRAGEMENT (10s duration -> 3x damage, 2x move speed, faster attacks, 2D aura)
       attacker.stateDuration = 0.45;
@@ -1451,7 +1611,7 @@ export class CombatEngine {
       if (a.animState === 'DEFEAT' || a.hp <= 0) continue;
       if (
         a.animState === 'DODGE' ||
-        (a.fighterClass === 'sky_assassin' && a.animState === 'ABILITY_2')
+        ((a.fighterClass === 'sky_assassin' || a.fighterClass === 'momentumist') && a.animState === 'ABILITY_2')
       ) {
         continue;
       }
@@ -1460,7 +1620,7 @@ export class CombatEngine {
         if (b.animState === 'DEFEAT' || b.hp <= 0) continue;
         if (
           b.animState === 'DODGE' ||
-          (b.fighterClass === 'sky_assassin' && b.animState === 'ABILITY_2')
+          ((b.fighterClass === 'sky_assassin' || b.fighterClass === 'momentumist') && b.animState === 'ABILITY_2')
         ) {
           continue;
         }
@@ -1481,7 +1641,9 @@ export class CombatEngine {
   private evaluateCombatHits(attacker: FighterState, defender: FighterState): void {
     const isAttacking =
       attacker.animState === 'NORMAL_ATTACK' ||
-      (attacker.animState === 'ABILITY_1' && attacker.fighterClass !== 'sky_assassin') ||
+      (attacker.animState === 'ABILITY_1' &&
+        attacker.fighterClass !== 'sky_assassin' &&
+        attacker.fighterClass !== 'momentumist') ||
       (attacker.animState === 'ABILITY_2' && attacker.fighterClass !== 'sky_assassin') ||
       (attacker.animState === 'ABILITY_3_EXECUTE' &&
         attacker.fighterClass !== 'bone_breaker' &&
@@ -1526,6 +1688,9 @@ export class CombatEngine {
         const heightRatio = clamp(effectiveHeight / 450, 0, 1);
         baseDamage = Math.round(10 + heightRatio * 90);
         isHeavy = baseDamage >= 55;
+      } else if (attacker.fighterClass === 'momentumist') {
+        const speedRatio = clamp(attacker.momentumSpeed / 690, 0, 1);
+        baseDamage = Math.round(4 + speedRatio * 4);
       } else {
         baseDamage =
           attacker.fighterClass === 'boxer'
@@ -1617,6 +1782,16 @@ export class CombatEngine {
         knockbackX = 260;
         isHeavy = true;
         blockDamageRatio = 0.4;
+      } else if (attacker.fighterClass === 'momentumist') {
+        // Momentumal Dash: 10-20 speed-scaled damage, 1s stun, resets CD to 0.5s on collision
+        activeNow = attacker.hitsDeliveredInMove === 0;
+        reach = 74;
+        const speedRatio = clamp((attacker.momentumSpeed - 1380) / 620, 0, 1);
+        baseDamage = Math.round(10 + speedRatio * 10);
+        stunDuration = 1.0;
+        knockbackX = 280;
+        isHeavy = true;
+        blockDamageRatio = 0.4;
       } else {
         // Karate Knife Strike: 20 HP + visible motion trail
         activeNow = progress >= 0.28 && progress <= 0.68 && attacker.hitsDeliveredInMove === 0;
@@ -1654,6 +1829,14 @@ export class CombatEngine {
         knockbackX = 280;
         isHeavy = true;
         blockDamageRatio = 0.4;
+      } else if (attacker.fighterClass === 'momentumist') {
+        // Human Treadmill engage
+        activeNow = progress >= 0.16 && progress <= 0.72 && attacker.hitsDeliveredInMove === 0;
+        reach = 132;
+        baseDamage = 36;
+        knockbackX = 240;
+        isHeavy = true;
+        blockDamageRatio = 0.4;
       } else {
         // Karate Counter Kick: 15 HP
         activeNow = progress >= 0.22 && progress <= 0.7 && attacker.hitsDeliveredInMove === 0;
@@ -1666,10 +1849,10 @@ export class CombatEngine {
         isKick = true;
       }
     } else if (attacker.animState === 'SPECIAL' && attacker.fighterClass === 'boxer') {
-      // Boxer Knockout: 50 HP + dramatic 4-phase ring-out cinematic
+      // Boxer Knockout: 80 HP + Broken Skull + dramatic 4-phase ring-out cinematic
       activeNow = progress >= 0.26 && progress <= 0.68 && attacker.hitsDeliveredInMove === 0;
       reach = 142;
-      baseDamage = 50;
+      baseDamage = 80;
       isBlockable = false;
       isHeavy = true;
     } else if (attacker.animState === 'SPECIAL' && attacker.fighterClass === 'bone_breaker') {
@@ -1684,8 +1867,11 @@ export class CombatEngine {
     if (!activeNow) return;
 
     // Range & height overlap check
-    const hitLeft = attacker.facing === 1 ? attacker.x + 6 : attacker.x - reach;
-    const hitRight = attacker.facing === 1 ? attacker.x + reach : attacker.x - 6;
+    const isMomentumDash =
+      attacker.fighterClass === 'momentumist' && attacker.animState === 'ABILITY_2';
+    const backReach = isMomentumDash ? 34 : -6;
+    const hitLeft = attacker.facing === 1 ? attacker.x - backReach : attacker.x - reach;
+    const hitRight = attacker.facing === 1 ? attacker.x + reach : attacker.x + backReach;
     const hitBottom = attacker.y + (defender.flooredTimer > 0 ? 0 : 30);
     const hitTop = attacker.y + 138;
 
@@ -1703,6 +1889,27 @@ export class CombatEngine {
 
     // Register this hit index so it can NEVER trigger twice!
     attacker.hitsDeliveredInMove += 1;
+
+    if (isMomentumDash) {
+      attacker.vx *= 0.25;
+      this.spawnShockwave(defender.x, defender.y + 72, 12, 118, '#2563EB', 'radial', 4);
+      if (attacker.momentumDashResets < 3) {
+        attacker.momentumDashResets += 1;
+        attacker.cooldowns.ability2 = 0.5;
+        if (attacker.slot === 'p1') {
+          this.pushToast(
+            `MOMENTAL DASH HIT! Reset ${attacker.momentumDashResets}/3 (0.5s)`,
+            '#38BDF8'
+          );
+        }
+      } else {
+        attacker.momentumDashResets = 0;
+        attacker.cooldowns.ability2 = attacker.maxCooldowns.ability2;
+        if (attacker.slot === 'p1') {
+          this.pushToast('MOMENTAL DASH HIT! Max 3 Resets Used — 5s Cooldown!', '#F59E0B');
+        }
+      }
+    }
 
     const impactX = (Math.max(hitLeft, defender.x - defHalfW) + Math.min(hitRight, defender.x + defHalfW)) * 0.5;
     const impactY = defender.y + (defender.flooredTimer > 0 ? 32 : 88);
@@ -1781,6 +1988,13 @@ export class CombatEngine {
       return;
     }
 
+    // Momentumist Human Treadmill Grapple
+    if (attacker.fighterClass === 'momentumist' && attacker.animState === 'ABILITY_3_EXECUTE') {
+      attacker.stats.abilitiesLanded += 1;
+      this.beginWrestlerGrapple(attacker, defender, 'HUMAN_TREADMILL');
+      return;
+    }
+
     // 3. Apply Enragement 3x multiplier cleanly
     if (attacker.animState === 'NORMAL_ATTACK') {
       attacker.quickPunchCount = isFourthQuickPunch ? 0 : nextQuickPunchCount;
@@ -1809,6 +2023,7 @@ export class CombatEngine {
           this.practiceDummyShieldTimer = 2.5;
         }
       }
+      defender.brokenSkull = true;
       this.beginKnockoutCinematic(attacker, defender, impactX, impactY);
       return;
     }
@@ -2116,6 +2331,14 @@ export class CombatEngine {
         this.triggerShake(18);
         this.spawnShockwave(victim.x, 0, 18, 175, '#E2E8F0', 'ground', 5.5);
         this.spawnDust(victim.x, 0, 18);
+        this.spawnCallout(victim.x, 160, 'KNOCKOUT! -80 · SKULL BROKEN', '#EF4444', 1.3);
+        if (victim.hp > 0) {
+          if (attacker.slot === 'p1') {
+            this.pushToast('Knockout! Inflicted Broken Skull (25% ability stun)!', '#EF4444');
+          } else if (victim.slot === 'p1') {
+            this.pushToast('Skull Broken! Abilities have 25% chance to stun 1s!', '#EF4444');
+          }
+        }
         audioEngine.playKnockoutCrash();
       }
     } else if (cin.phase === 'RING_LANDING') {
@@ -2127,7 +2350,7 @@ export class CombatEngine {
         vCin.active = false;
         attacker.animState = 'IDLE';
         attacker.stateTime = 0;
-        const koEnd = !this.demoMode && this.mode === 'versus' && victim.hp <= 0;
+        const koEnd = !this.demoMode && (this.mode === 'versus' || this.mode === 'local') && victim.hp <= 0;
         victim.animState = koEnd ? 'DEFEAT' : 'STUNNED';
         victim.stunTimer = koEnd ? 0 : 0.9;
         victim.stunFromQuickPunch = false;
@@ -2167,6 +2390,36 @@ export class CombatEngine {
     return this.mode === 'practice' ? rawDamage : dealt;
   }
 
+  private beginObliterationRam(attacker: FighterState, nearestOpp: FighterState): void {
+    const dir: 1 | -1 = nearestOpp.x >= attacker.x ? 1 : -1;
+    attacker.facing = dir;
+    attacker.vx = 0;
+    attacker.vy = 0;
+    attacker.invulnTimer = 4.6;
+    attacker.animState = 'SPECIAL';
+    attacker.stateTime = 0;
+    attacker.stateDuration = 4.2;
+    this.camera.cinematicDim = 0.78;
+    attacker.grappleCinematic = {
+      active: true,
+      kind: 'OBLITERATION_RAM',
+      role: 'attacker',
+      phase: 'OR_REWIND',
+      timer: 0,
+      phaseDuration: 0.52,
+      originX: attacker.x,
+      targetX: clamp(attacker.x - dir * 75, ARENA_LEFT_BOUND + 20, ARENA_RIGHT_BOUND - 20),
+      dir,
+      spinAngle: 0,
+      subHits: 0,
+    };
+    this.spawnFlash(attacker.x, attacker.y + 72, 54, '#2563EB', 10);
+    this.spawnShockwave(attacker.x, attacker.y + 12, 16, 150, '#38BDF8', 'ground', 4.5);
+    this.spawnCallout(attacker.x, attacker.y + 168, 'OBLITERATION RAM!', '#60A5FA', 1.35);
+    if (attacker.slot === 'p1') this.pushToast('OBLITERATION RAM!', '#2563EB');
+    audioEngine.playWhoosh(0.7);
+  }
+
   private beginWrestlerGrapple(
     attacker: FighterState,
     victim: FighterState,
@@ -2178,6 +2431,7 @@ export class CombatEngine {
       | 'NECK_HOLD'
       | 'HAND_BREAK'
       | 'SINISTER_JUDGEMENT'
+      | 'HUMAN_TREADMILL'
   ): void {
     const dir: 1 | -1 = victim.x >= attacker.x ? 1 : -1;
     attacker.facing = dir;
@@ -2226,6 +2480,13 @@ export class CombatEngine {
       attacker.animState = 'SPECIAL';
       attacker.invulnTimer = 4.2;
       this.camera.cinematicDim = 0.78;
+    } else if (kind === 'HUMAN_TREADMILL') {
+      initialPhase = 'TM_PUNCHES';
+      initialDur = 0.56;
+      targetX = dir === 1 ? ARENA_RIGHT_BOUND - 55 : ARENA_LEFT_BOUND + 55;
+      attacker.animState = 'ABILITY_3_EXECUTE';
+      attacker.invulnTimer = 5.2;
+      this.spawnCallout(victim.x, 165, 'HUMAN TREADMILL!', '#60A5FA', 1.25);
     } else {
       initialPhase = 'GROUND_PUNCHES';
       initialDur = 0.95;
@@ -2272,24 +2533,27 @@ export class CombatEngine {
 
   private endWrestlerGrapple(
     attacker: FighterState,
-    victim: FighterState,
+    victim: FighterState | null,
     stunSeconds: number,
     floorOpponent: boolean
   ): void {
     attacker.grappleCinematic.active = false;
-    victim.grappleCinematic.active = false;
-    victim.grappleCinematic.spinAngle = 0;
     attacker.y = 0;
     attacker.vy = 0;
     attacker.vx = 0;
     attacker.animState = 'IDLE';
     attacker.stateTime = 0;
     attacker.stateDuration = 0;
+
+    if (!victim) return;
+
+    victim.grappleCinematic.active = false;
+    victim.grappleCinematic.spinAngle = 0;
     victim.y = 0;
     victim.vy = 0;
     victim.vx = 0;
 
-    if (!this.demoMode && this.mode === 'versus' && victim.hp <= 0) {
+    if (!this.demoMode && (this.mode === 'versus' || this.mode === 'local') && victim.hp <= 0) {
       victim.animState = 'DEFEAT';
       victim.stateTime = 0;
       victim.stateDuration = 2.4;
@@ -2322,16 +2586,384 @@ export class CombatEngine {
     const attacker =
       this.fighters.find((f) => f.grappleCinematic.active && f.grappleCinematic.role === 'attacker') ||
       this.p1;
-    const victim =
-      this.fighters.find((f) => f.grappleCinematic.active && f.grappleCinematic.role === 'victim') ||
-      this.p2;
     const cin = attacker.grappleCinematic;
-    const vCin = victim.grappleCinematic;
+    const foundVictim =
+      this.fighters.find((f) => f.grappleCinematic.active && f.grappleCinematic.role === 'victim') ??
+      null;
+    const victim: FighterState | null =
+      foundVictim ?? (cin.kind === 'OBLITERATION_RAM' ? null : this.p2);
+    const vCin = victim ? victim.grappleCinematic : null;
 
     cin.timer += dt;
-    vCin.timer += dt;
+    if (vCin) vCin.timer += dt;
     const dir = cin.dir;
     const t = cin.phaseDuration > 0 ? clamp(cin.timer / cin.phaseDuration, 0, 1) : 1;
+
+    if (cin.kind === 'OBLITERATION_RAM') {
+      if (cin.phase === 'OR_REWIND') {
+        this.camera.cinematicDim = Math.max(this.camera.cinematicDim, 0.72);
+        attacker.x = lerp(cin.originX, cin.targetX, easeOutCubic(t));
+        if (Math.random() < dt * 32) {
+          this.particles.push({
+            x: attacker.x + (Math.random() - 0.5) * 40,
+            y: 16 + Math.random() * 95,
+            vx: dir * (120 + Math.random() * 140),
+            vy: (Math.random() - 0.5) * 40,
+            size: 3,
+            life: 0.25,
+            maxLife: 0.25,
+            color: Math.random() > 0.4 ? '#3B82F6' : '#020617',
+            gravity: 0,
+            kind: 'spark',
+          });
+        }
+        if (t >= 1) {
+          cin.phase = 'OR_RAM_CHARGE';
+          cin.timer = 0;
+          cin.phaseDuration = 0.52;
+          cin.originX = attacker.x;
+          cin.targetX = dir === 1 ? ARENA_RIGHT_BOUND - 18 : ARENA_LEFT_BOUND + 18;
+          cin.subHits = 0;
+          this.triggerShake(12);
+          this.spawnShockwave(attacker.x, 72, 16, 165, '#38BDF8', 'vertical', 5);
+          this.spawnDust(attacker.x, 0, 12);
+          audioEngine.playDodge();
+        }
+      } else if (cin.phase === 'OR_RAM_CHARGE') {
+        this.camera.cinematicDim = Math.max(this.camera.cinematicDim, 0.75);
+        // 6x speed surge (~2070 px/s) across the arena!
+        attacker.x = clamp(attacker.x + dir * 2070 * dt, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        attacker.vx = dir * 2070;
+
+        // First person in their way gets hit and sent across the arena!
+        const hitOpp = this.fighters.find(
+          (other) =>
+            other !== attacker &&
+            other.teamId !== attacker.teamId &&
+            other.hp > 0 &&
+            other.animState !== 'DEFEAT' &&
+            other.invulnTimer <= 0 &&
+            Math.abs(other.x - attacker.x) <= 78 &&
+            other.y <= 155
+        );
+
+        if (hitOpp) {
+          attacker.stats.abilitiesLanded += 1;
+          if (hitOpp.animState === 'BLOCK') {
+            this.permanentlyBreakShield(hitOpp, dir, hitOpp.x, hitOpp.y + 84);
+            if (this.mode === 'practice' && hitOpp.slot === 'p2') {
+              this.practiceDummyShieldTimer = 2.5;
+            }
+          }
+          hitOpp.facing = (-dir) as 1 | -1;
+          hitOpp.animState = 'STUNNED';
+          hitOpp.stateTime = 0;
+          hitOpp.stateDuration = 5.0;
+          hitOpp.vx = 0;
+          hitOpp.vy = 0;
+          this.applyGrappleDamage(attacker, hitOpp, 35, false);
+          this.triggerShake(18);
+          this.spawnFlash(hitOpp.x, 82, 84, '#38BDF8', 12);
+          this.spawnShockwave(hitOpp.x, 82, 16, 180, '#2563EB', 'vertical', 5.5);
+          this.spawnSparks(hitOpp.x, 82, dir, 22, '#60A5FA');
+          this.spawnCallout(hitOpp.x, 162, 'RAMMED! -35', '#60A5FA', 1.3);
+          audioEngine.playKnockoutCrash();
+
+          const acrossX = dir === 1 ? ARENA_RIGHT_BOUND - 50 : ARENA_LEFT_BOUND + 50;
+          cin.phase = 'OR_SEND_ACROSS';
+          cin.timer = 0;
+          cin.phaseDuration = 0.44;
+          cin.originX = hitOpp.x;
+          cin.targetX = acrossX;
+          cin.subHits = 0;
+          hitOpp.grappleCinematic = {
+            active: true,
+            kind: 'OBLITERATION_RAM',
+            role: 'victim',
+            phase: 'OR_SEND_ACROSS',
+            timer: 0,
+            phaseDuration: 0.44,
+            originX: hitOpp.x,
+            targetX: acrossX,
+            dir,
+            spinAngle: 0,
+            subHits: 0,
+          };
+        } else if (
+          t >= 1 ||
+          (dir === 1 && attacker.x >= ARENA_RIGHT_BOUND - 2) ||
+          (dir === -1 && attacker.x <= ARENA_LEFT_BOUND + 2)
+        ) {
+          if (attacker.slot === 'p1') this.pushToast('Obliteration Ram missed!', '#94A3B8');
+          this.spawnCallout(attacker.x, 150, 'RAM MISSED', '#94A3B8', 1.0);
+          this.endWrestlerGrapple(attacker, null, 0, false);
+          return;
+        }
+      } else if (victim && vCin) {
+        this.camera.cinematicDim = Math.max(this.camera.cinematicDim, 0.72);
+        if (cin.phase === 'OR_SEND_ACROSS') {
+          attacker.vx = 0;
+          victim.x = lerp(cin.originX, cin.targetX, easeOutCubic(t));
+          victim.y = Math.sin(t * Math.PI) * 145;
+          vCin.spinAngle += dir * 14 * dt;
+          if (t >= 1) {
+            victim.y = 0;
+            vCin.spinAngle = -0.35;
+            this.triggerShake(12);
+            this.spawnShockwave(victim.x, 4, 14, 150, '#2563EB', 'ground', 4.5);
+            this.spawnDust(victim.x, 0, 12);
+            audioEngine.playHeavyPunch();
+
+            cin.phase = 'OR_RUN_UP';
+            vCin.phase = 'OR_RUN_UP';
+            cin.timer = 0;
+            vCin.timer = 0;
+            cin.phaseDuration = 0.34;
+            vCin.phaseDuration = 0.34;
+            cin.originX = attacker.x;
+            cin.subHits = 0;
+            audioEngine.playWhoosh(0.8);
+          }
+        } else if (cin.phase === 'OR_RUN_UP') {
+          const meetX = clamp(victim.x - dir * 42, ARENA_LEFT_BOUND + 15, ARENA_RIGHT_BOUND - 15);
+          attacker.x = lerp(cin.originX, meetX, easeOutCubic(t));
+          if (t >= 1) {
+            this.applyGrappleDamage(attacker, victim, 20, false);
+            this.triggerShake(15);
+            this.spawnFlash(victim.x, 96, 76, '#38BDF8', 11);
+            this.spawnShockwave(victim.x, 72, 16, 190, '#60A5FA', 'vertical', 5);
+            this.spawnCallout(victim.x, 162, 'TO THE MOON!', '#93C5FD', 1.3);
+            audioEngine.playKnockoutShockwave();
+
+            cin.phase = 'OR_MOON_LAUNCH';
+            vCin.phase = 'OR_MOON_LAUNCH';
+            cin.timer = 0;
+            vCin.timer = 0;
+            cin.phaseDuration = 0.86;
+            vCin.phaseDuration = 0.86;
+            cin.subHits = 0;
+          }
+        } else if (cin.phase === 'OR_MOON_LAUNCH') {
+          // Both rocket straight up into outer space in front of the Full Moon (y = 1360)
+          const rise = easeOutCubic(t);
+          victim.y = lerp(0, 1360, rise);
+          attacker.x = clamp(victim.x - dir * 32, ARENA_LEFT_BOUND + 15, ARENA_RIGHT_BOUND - 15);
+          attacker.y = lerp(0, 1435, rise);
+          vCin.spinAngle += dir * 13 * dt;
+
+          if (cin.subHits === 0 && victim.y >= 425) {
+            cin.subHits = 1;
+            this.triggerShake(14);
+            this.spawnShockwave(victim.x, 430, 18, 220, '#E2E8F0', 'ground', 5.5);
+            this.spawnFlash(victim.x, 440, 82, '#F8FAFC', 11);
+            audioEngine.playKnockoutCrash();
+          }
+          if (cin.subHits === 1 && victim.y >= 1220) {
+            cin.subHits = 2;
+            this.applyGrappleDamage(attacker, victim, 25, false);
+            this.triggerShake(14);
+            this.spawnFlash(victim.x, victim.y + 40, 88, '#93C5FD', 12);
+            this.spawnShockwave(victim.x, victim.y + 40, 16, 185, '#38BDF8', 'radial', 5);
+            this.spawnCallout(victim.x, victim.y + 110, 'LUNAR AXE KICK!', '#BAE6FD', 1.35);
+            audioEngine.playHeavyPunch();
+          }
+
+          if (t >= 1) {
+            cin.phase = 'OR_MOON_AXE_KICK';
+            vCin.phase = 'OR_MOON_AXE_KICK';
+            cin.timer = 0;
+            vCin.timer = 0;
+            cin.phaseDuration = 0.52;
+            vCin.phaseDuration = 0.52;
+            cin.subHits = 0;
+            audioEngine.playWhoosh(0.55);
+          }
+        } else {
+          // OR_MOON_AXE_KICK: Axe kick victim down from the moon into the boxing arena while camera zooms out!
+          const fall = t * t;
+          victim.y = lerp(1360, 0, fall);
+          attacker.x = clamp(victim.x - dir * 36, ARENA_LEFT_BOUND + 15, ARENA_RIGHT_BOUND - 15);
+          attacker.y = lerp(1435, 0, fall);
+          vCin.spinAngle = -Math.PI / 2;
+
+          if (cin.subHits === 0 && victim.y <= 430) {
+            cin.subHits = 1;
+            this.spawnShockwave(victim.x, 430, 14, 175, '#BAE6FD', 'ground', 5);
+            this.spawnDust(victim.x, 430, 10);
+          }
+
+          if (t >= 1) {
+            attacker.y = 0;
+            victim.y = 0;
+            this.applyGrappleDamage(attacker, victim, 50, true);
+            this.triggerShake(24);
+            this.spawnShockwave(victim.x, 4, 22, 260, '#2563EB', 'ground', 7);
+            this.spawnShockwave(victim.x, 14, 18, 195, '#38BDF8', 'vertical', 5.5);
+            this.spawnFlash(victim.x, 28, 108, '#93C5FD', 14);
+            this.spawnSparks(victim.x, 26, dir, 26, '#60A5FA');
+            this.spawnDust(victim.x, 0, 26);
+            this.spawnCallout(victim.x, 168, 'OBLITERATION RAM! -130', '#38BDF8', 1.4);
+            audioEngine.playKnockoutCrash();
+            this.endWrestlerGrapple(attacker, victim, 2.0, true);
+          }
+        }
+      }
+
+      this.recordTrails(attacker, dt);
+      this.fadeTrails(attacker, dt);
+      if (victim) {
+        this.recordTrails(victim, dt);
+        this.fadeTrails(victim, dt);
+      }
+      return;
+    }
+
+    if (!victim || !vCin) {
+      this.endWrestlerGrapple(attacker, null, 0, false);
+      return;
+    }
+
+    if (cin.kind === 'HUMAN_TREADMILL') {
+      if (cin.phase === 'TM_PUNCHES') {
+        attacker.x = clamp(cin.originX + dir * 20 * t, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        victim.x = clamp(attacker.x + dir * 38, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        const punchIdx = t >= 0.55 ? 2 : 1;
+        if (cin.subHits < punchIdx && t >= 0.18) {
+          cin.subHits += 1;
+          this.applyGrappleDamage(attacker, victim, 6, false);
+          this.triggerShake(7);
+          this.spawnFlash(victim.x, 86, 44, '#3B82F6', 8);
+          this.spawnSparks(victim.x, 86, dir, 9, '#60A5FA');
+          audioEngine.playBarrageHit(cin.subHits);
+        }
+        if (t >= 1) {
+          cin.phase = 'TM_UPPERCUT';
+          vCin.phase = 'TM_UPPERCUT';
+          cin.timer = 0;
+          vCin.timer = 0;
+          cin.phaseDuration = 0.34;
+          vCin.phaseDuration = 0.34;
+          cin.subHits = 0;
+          audioEngine.playWhoosh(0.85);
+        }
+      } else if (cin.phase === 'TM_UPPERCUT') {
+        victim.x = clamp(attacker.x + dir * 40, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        victim.y = lerp(0, 118, easeOutCubic(t));
+        vCin.spinAngle = lerp(0, -0.45, t);
+        if (cin.subHits === 0 && t >= 0.38) {
+          cin.subHits = 1;
+          this.applyGrappleDamage(attacker, victim, 8, false);
+          this.triggerShake(10);
+          this.spawnFlash(victim.x, victim.y + 62, 54, '#60A5FA', 9);
+          this.spawnShockwave(victim.x, victim.y + 62, 12, 115, '#2563EB', 'vertical', 4);
+          audioEngine.playHeavyPunch();
+        }
+        if (t >= 1) {
+          cin.phase = 'TM_AXE_KICK';
+          vCin.phase = 'TM_AXE_KICK';
+          cin.timer = 0;
+          vCin.timer = 0;
+          cin.phaseDuration = 0.36;
+          vCin.phaseDuration = 0.36;
+          cin.subHits = 0;
+          audioEngine.playWhoosh(0.75);
+        }
+      } else if (cin.phase === 'TM_AXE_KICK') {
+        attacker.y = Math.sin(t * Math.PI) * 82;
+        victim.x = clamp(attacker.x + dir * 42, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        victim.y = 118 * (1 - t * t);
+        vCin.spinAngle = lerp(-0.45, -Math.PI / 2, t);
+        if (t >= 1) {
+          attacker.y = 0;
+          victim.y = 0;
+          this.applyGrappleDamage(attacker, victim, 8, false);
+          this.triggerShake(14);
+          this.spawnShockwave(victim.x, 4, 16, 165, '#2563EB', 'ground', 5);
+          this.spawnFlash(victim.x, 22, 62, '#60A5FA', 10);
+          this.spawnDust(victim.x, 0, 14);
+          audioEngine.playKnockoutCrash();
+
+          cin.phase = 'TM_TREADMILL_RUN';
+          vCin.phase = 'TM_TREADMILL_RUN';
+          cin.timer = 0;
+          vCin.timer = 0;
+          cin.phaseDuration = 3.0;
+          vCin.phaseDuration = 3.0;
+          cin.subHits = 0;
+          this.spawnCallout(victim.x, 146, 'TREADMILL RUN (3s)!', '#38BDF8', 1.2);
+        }
+      } else if (cin.phase === 'TM_TREADMILL_RUN') {
+        // Zoomed-in 3s rapid run on the floored enemy!
+        attacker.x = clamp(victim.x - dir * 8, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        attacker.y = 18 + Math.abs(Math.sin(cin.timer * 32)) * 10;
+        victim.y = 0;
+        vCin.spinAngle = -Math.PI / 2;
+
+        if (Math.random() < dt * 42) {
+          this.particles.push({
+            x: victim.x + (Math.random() - 0.5) * 32,
+            y: 10 + Math.random() * 14,
+            vx: -dir * (180 + Math.random() * 210),
+            vy: 45 + Math.random() * 95,
+            size: 2.5 + Math.random() * 2.5,
+            life: 0.28,
+            maxLife: 0.28,
+            color: Math.random() > 0.4 ? '#3B82F6' : '#020617',
+            gravity: 340,
+            kind: 'spark',
+          });
+        }
+
+        const stepIdx = Math.min(6, Math.floor(t * 6) + 1);
+        if (cin.subHits < stepIdx) {
+          cin.subHits += 1;
+          this.applyGrappleDamage(attacker, victim, 2, false);
+          this.triggerShake(6);
+          this.spawnFlash(victim.x, 18, 36, '#38BDF8', 6);
+          audioEngine.playBarrageHit((cin.subHits % 3) + 1);
+        }
+
+        if (t >= 1) {
+          attacker.y = 0;
+          cin.phase = 'TM_THROW_BOOST';
+          vCin.phase = 'TM_THROW_BOOST';
+          cin.timer = 0;
+          vCin.timer = 0;
+          cin.phaseDuration = 0.44;
+          vCin.phaseDuration = 0.44;
+          cin.originX = victim.x;
+          cin.subHits = 0;
+          audioEngine.playWhoosh(0.7);
+        }
+      } else {
+        // TM_THROW_BOOST: throw across arena, 2s stun, and 3x speed boost!
+        victim.x = lerp(cin.originX, cin.targetX, t);
+        victim.y = Math.sin(t * Math.PI) * 180;
+        vCin.spinAngle += dir * 13 * dt;
+        if (t >= 1) {
+          const dealt = this.applyGrappleDamage(attacker, victim, 2, true);
+          attacker.treadmillSpeedTimer = 6.0;
+          this.triggerShake(16);
+          this.spawnShockwave(victim.x, 4, 18, 175, '#2563EB', 'ground', 5.5);
+          this.spawnShockwave(attacker.x, 12, 14, 145, '#38BDF8', 'ground', 4.5);
+          this.spawnFlash(victim.x, 24, 72, '#60A5FA', 11);
+          this.spawnDust(victim.x, 0, 16);
+          this.spawnCallout(victim.x, 152, `THROWN 2s STUN! -${dealt + 34}`, '#FACC15', 1.25);
+          this.spawnCallout(attacker.x, 156, '3x SPEED BOOST!', '#38BDF8', 1.25);
+          if (attacker.slot === 'p1') {
+            this.pushToast('HUMAN TREADMILL! Enemy Stunned 2s · 3x Speed Boost!', '#38BDF8');
+          }
+          audioEngine.playKnockoutCrash();
+          this.endWrestlerGrapple(attacker, victim, 2.0, true);
+        }
+      }
+
+      this.recordTrails(attacker, dt);
+      this.recordTrails(victim, dt);
+      this.fadeTrails(attacker, dt);
+      this.fadeTrails(victim, dt);
+      return;
+    }
 
     if (cin.kind === 'SKYDIVE') {
       if (cin.phase === 'GRAB') {
@@ -2909,6 +3541,8 @@ export class CombatEngine {
       subStep: f.subStep,
       flooredTimer: f.flooredTimer,
       enragedTimer: f.enragedTimer,
+      chargeTimer: f.chargeTimer,
+      treadmillSpeedTimer: f.treadmillSpeedTimer,
       flow: f.flow,
       blackAuraTimer: f.blackAuraTimer,
       brokenHandAbilities: [...f.brokenHandAbilities],
@@ -3227,6 +3861,7 @@ export class CombatEngine {
       this.p1.cooldowns.ability2 = 0;
       this.p1.cooldowns.ability3 = 0;
       this.p1.cooldowns.special = 0;
+      this.p1.momentumDashResets = 0;
     }
 
     const dummyBusy =
@@ -3421,6 +4056,7 @@ export class CombatEngine {
           ai.fighterClass !== 'wrestler' &&
           ai.fighterClass !== 'bone_breaker' &&
           ai.fighterClass !== 'sky_assassin' &&
+          ai.fighterClass !== 'momentumist' &&
           ai.cooldowns.ability3 <= 0 &&
           !ai.brokenHandAbilities.includes('ability3')
         ) {
@@ -3471,13 +4107,25 @@ export class CombatEngine {
         // Bone Breaker AI builds Flow toward 100%
         input.ability3 = true;
         return input;
+      } else if (
+        ai.fighterClass === 'momentumist' &&
+        ai.cooldowns.ability1 <= 0 &&
+        !ai.brokenHandAbilities.includes('ability1') &&
+        ai.chargeTimer <= 0 &&
+        Math.random() < Math.max(0.5, cfg.abilityProb)
+      ) {
+        // Momentumist AI pops Charge for 2x speed & aura
+        input.ability1 = true;
+        return input;
       } else if (Math.random() < cfg.mistakeProb) {
         // Easy bot makes frequent spacing/idle mistakes
         mem.intent = Math.random() < 0.5 ? 'idle' : 'retreat';
       } else if (dist > 118) {
-        // Activate Karate Enragement or Sky Assassin Sneakish Dagger at range
+        // Activate Karate Enragement, Sky Assassin Sneakish Dagger, or Momentumist Obliteration Ram at range
         if (
-          (ai.fighterClass === 'karate' || ai.fighterClass === 'sky_assassin') &&
+          (ai.fighterClass === 'karate' ||
+            ai.fighterClass === 'sky_assassin' ||
+            ai.fighterClass === 'momentumist') &&
           ai.cooldowns.special <= 0 &&
           !ai.brokenHandAbilities.includes('special') &&
           (ai.fighterClass !== 'karate' || (ai.enragedTimer <= 0 && dist < 320)) &&
@@ -3487,11 +4135,12 @@ export class CombatEngine {
           return input;
         }
         if (
-          ai.fighterClass === 'sky_assassin' &&
+          (ai.fighterClass === 'sky_assassin' || ai.fighterClass === 'momentumist') &&
           ai.cooldowns.ability2 <= 0 &&
           !ai.brokenHandAbilities.includes('ability2') &&
-          dist > 170 &&
-          Math.random() < cfg.abilityProb * 0.6
+          dist > 165 &&
+          dist < 420 &&
+          Math.random() < cfg.abilityProb * 0.65
         ) {
           if (targetLeft) input.left = true;
           else input.right = true;
@@ -3515,7 +4164,9 @@ export class CombatEngine {
           return input;
         }
         if (
-          (ai.fighterClass === 'wrestler' || ai.fighterClass === 'sky_assassin') &&
+          (ai.fighterClass === 'wrestler' ||
+            ai.fighterClass === 'sky_assassin' ||
+            ai.fighterClass === 'momentumist') &&
           ai.cooldowns.ability3 <= 0 &&
           !ai.brokenHandAbilities.includes('ability3') &&
           Math.random() < cfg.abilityProb * 0.75
@@ -3568,15 +4219,19 @@ export class CombatEngine {
   private recordTrails(f: FighterState, dt: number): void {
     if (
       f.animState === 'DODGE' ||
-      (f.fighterClass === 'sky_assassin' &&
+      ((f.fighterClass === 'sky_assassin' || f.fighterClass === 'momentumist') &&
         (f.animState === 'ABILITY_2' ||
           f.animState === 'ABILITY_3_EXECUTE' ||
           (f.animState === 'NORMAL_ATTACK' && f.skyDiveStartY > 0))) ||
       f.knockoutCinematic.active ||
       (f.grappleCinematic.active &&
         (f.grappleCinematic.kind === 'EXECUTION' ||
-          f.grappleCinematic.kind === 'SINISTER_JUDGEMENT')) ||
+          f.grappleCinematic.kind === 'SINISTER_JUDGEMENT' ||
+          f.grappleCinematic.kind === 'HUMAN_TREADMILL' ||
+          f.grappleCinematic.kind === 'OBLITERATION_RAM')) ||
       f.enragedTimer > 0 ||
+      f.chargeTimer > 0 ||
+      f.treadmillSpeedTimer > 0 ||
       f.blackAuraTimer > 0
     ) {
       this.afterimageTick -= dt;
@@ -3590,10 +4245,12 @@ export class CombatEngine {
           stateTime: f.stateTime,
           stateDuration: f.stateDuration,
           subStep: f.subStep,
-          alpha: f.animState === 'DODGE' ? 0.45 : 0.32,
+          alpha: f.animState === 'DODGE' ? 0.45 : 0.34,
           tint:
             f.enragedTimer > 0
               ? '#EF4444'
+              : f.fighterClass === 'momentumist'
+              ? '#1D4ED8'
               : f.fighterClass === 'sky_assassin'
               ? '#9333EA'
               : f.fighterClass === 'bone_breaker'
@@ -3622,7 +4279,10 @@ export class CombatEngine {
             (f.animState === 'NORMAL_ATTACK' && f.subStep % 2 === 1))) ||
         (f.fighterClass === 'wrestler' &&
           f.animState === 'SPECIAL' &&
-          f.grappleCinematic.phase === 'AXE_KICK');
+          f.grappleCinematic.phase === 'AXE_KICK') ||
+        (f.fighterClass === 'momentumist' &&
+          (f.grappleCinematic.phase === 'TM_AXE_KICK' ||
+            f.grappleCinematic.phase === 'OR_MOON_AXE_KICK'));
       const tip = getActiveLimbWorldPos(f, this.globalTime, isKick);
       const isKnife = f.fighterClass === 'karate' && f.animState === 'ABILITY_2';
       f.limbTrail.push({
@@ -3632,6 +4292,8 @@ export class CombatEngine {
         color:
           f.enragedTimer > 0
             ? '#EF4444'
+            : f.fighterClass === 'momentumist'
+            ? '#38BDF8'
             : f.fighterClass === 'sky_assassin'
             ? '#C084FC'
             : f.fighterClass === 'bone_breaker'
@@ -3713,6 +4375,28 @@ export class CombatEngine {
         targetX = midX;
         targetY = 38;
         targetZoom = 1.85;
+      } else if (g.phase === 'TM_TREADMILL_RUN') {
+        targetX = gFighter.x;
+        targetY = 44;
+        targetZoom = 1.92;
+      } else if (g.phase === 'OR_REWIND') {
+        targetX = gFighter.x;
+        targetY = 42;
+        targetZoom = 1.78;
+      } else if (g.phase === 'OR_RAM_CHARGE') {
+        targetX = clamp(gFighter.x + g.dir * 80, ARENA_LEFT_BOUND, ARENA_RIGHT_BOUND);
+        targetY = 34;
+        targetZoom = 1.38;
+      } else if (g.phase === 'OR_MOON_LAUNCH') {
+        const gt = g.phaseDuration > 0 ? clamp(g.timer / g.phaseDuration, 0, 1) : 1;
+        targetX = gFighter.x;
+        targetY = 126 - gFighter.y;
+        targetZoom = lerp(1.18, 1.48, easeOutCubic(gt));
+      } else if (g.phase === 'OR_MOON_AXE_KICK') {
+        const gt = g.phaseDuration > 0 ? clamp(g.timer / g.phaseDuration, 0, 1) : 1;
+        targetX = gFighter.x;
+        targetY = Math.min(20, 126 - gFighter.y * (1 - gt * 0.25));
+        targetZoom = lerp(1.48, 0.98, easeOutCubic(gt));
       } else if (g.phase === 'SJ_ROOF_ASCENT') {
         const gt = g.phaseDuration > 0 ? clamp(g.timer / g.phaseDuration, 0, 1) : 1;
         targetX = midX;
@@ -3883,6 +4567,74 @@ export class CombatEngine {
     });
   }
 
+  public exportMultiplayerState(sfxEvents: SfxEventItem[]): MultiplayerStateFrame {
+    let replayProgress = 0;
+    const isReplay = this.phase === 'KO_REPLAY' && this.replayFrames.length > 0;
+    const rf = isReplay ? this.replayFrames[this.replayFrameIndex] : null;
+    if (isReplay && this.replayFrames.length > 1) {
+      const start = this.replayFrames[0].globalTime;
+      const end = this.replayFrames[this.replayFrames.length - 1].globalTime;
+      replayProgress = end > start ? clamp((this.replayPlaybackTime - start) / (end - start), 0, 1) : 1;
+    }
+
+    const p1State: FighterState = rf ? { ...this.p1, ...rf.p1 } : this.p1;
+    const p2State: FighterState = rf ? { ...this.p2, ...rf.p2 } : this.p2;
+
+    return {
+      phase: this.phase,
+      timerSeconds: this.timerSeconds,
+      globalTime: rf ? rf.globalTime : this.globalTime,
+      replayProgress,
+      bannerText: this.bannerText,
+      bannerSubtext: this.bannerSubtext,
+      eventToast: this.eventToast,
+      winner: this.winner,
+      p1: p1State,
+      p2: p2State,
+      camera: { ...this.camera },
+      particles: rf ? rf.particles : this.particles.slice(-140),
+      shockwaves: rf ? rf.shockwaves : this.shockwaves,
+      slashes: rf ? rf.slashes : this.slashes,
+      flashes: rf ? rf.flashes : this.flashes,
+      callouts: rf ? rf.callouts : this.callouts,
+      sfxEvents,
+    };
+  }
+
+  public applyMultiplayerState(frame: MultiplayerStateFrame): void {
+    this.demoMode = false;
+    this.mode = 'local';
+    this.phase = frame.phase;
+    this.timerSeconds = frame.timerSeconds;
+    this.globalTime = frame.globalTime;
+    this.syncedReplayProgress = frame.replayProgress;
+    this.bannerText = frame.bannerText;
+    this.bannerSubtext = frame.bannerSubtext;
+    this.eventToast = frame.eventToast;
+    this.winner = frame.winner;
+    this.p1 = frame.p1;
+    this.p2 = frame.p2;
+    this.fighters = [this.p1, this.p2];
+    this.camera = { ...frame.camera };
+    if (!this.screenShakeEnabled) {
+      this.camera.shakeX = 0;
+      this.camera.shakeY = 0;
+    }
+    this.particles = frame.particles;
+    this.shockwaves = frame.shockwaves;
+    this.slashes = frame.slashes;
+    this.flashes = frame.flashes;
+    this.callouts = frame.callouts;
+
+    for (const ev of frame.sfxEvents) {
+      if (ev.name === 'victory') {
+        audioEngine.playVictory(frame.winner === this.localYouSlot);
+      } else {
+        audioEngine.playSfxEvent(ev);
+      }
+    }
+  }
+
   public render(
     ctx: CanvasRenderingContext2D,
     viewWidth: number,
@@ -3913,15 +4665,16 @@ export class CombatEngine {
     ctx.translate(-this.camera.x, -(VIRTUAL_HEIGHT / 2 + this.camera.y));
 
     const showYou = !this.demoMode;
+    const youSlot = this.mode === 'local' ? this.localYouSlot : 'p1';
     if (isReplay && replayFrame) {
       const f1 = replayFrame.p1;
       const f2 = replayFrame.p2;
       if (f1.animState === 'DEFEAT' && f2.animState !== 'DEFEAT') {
-        renderFighter2D(ctx, f1, FLOOR_VIRTUAL_Y, renderTime, showYou);
-        renderFighter2D(ctx, f2, FLOOR_VIRTUAL_Y, renderTime, showYou);
+        renderFighter2D(ctx, f1, FLOOR_VIRTUAL_Y, renderTime, showYou, youSlot);
+        renderFighter2D(ctx, f2, FLOOR_VIRTUAL_Y, renderTime, showYou, youSlot);
       } else {
-        renderFighter2D(ctx, f2, FLOOR_VIRTUAL_Y, renderTime, showYou);
-        renderFighter2D(ctx, f1, FLOOR_VIRTUAL_Y, renderTime, showYou);
+        renderFighter2D(ctx, f2, FLOOR_VIRTUAL_Y, renderTime, showYou, youSlot);
+        renderFighter2D(ctx, f1, FLOOR_VIRTUAL_Y, renderTime, showYou, youSlot);
       }
     } else {
       const sortedFighters = [...this.fighters].sort((a, b) => {
@@ -3930,7 +4683,7 @@ export class CombatEngine {
         return a.y - b.y;
       });
       for (const f of sortedFighters) {
-        renderFighter2D(ctx, f, FLOOR_VIRTUAL_Y, renderTime, showYou);
+        renderFighter2D(ctx, f, FLOOR_VIRTUAL_Y, renderTime, showYou, youSlot);
       }
     }
 
@@ -3946,17 +4699,21 @@ export class CombatEngine {
 
     ctx.restore();
 
-    if (isReplay) {
+    if (this.phase === 'KO_REPLAY') {
       renderCinematicReplayOverlay(ctx, viewWidth, viewHeight, 1);
     }
   }
 
   public getHudSnapshot(): HudSnapshot {
     let replayProgress = 0;
-    if (this.phase === 'KO_REPLAY' && this.replayFrames.length > 1) {
-      const start = this.replayFrames[0].globalTime;
-      const end = this.replayFrames[this.replayFrames.length - 1].globalTime;
-      replayProgress = end > start ? clamp((this.replayPlaybackTime - start) / (end - start), 0, 1) : 1;
+    if (this.phase === 'KO_REPLAY') {
+      if (this.mode === 'local' && this.replayFrames.length === 0) {
+        replayProgress = this.syncedReplayProgress;
+      } else if (this.replayFrames.length > 1) {
+        const start = this.replayFrames[0].globalTime;
+        const end = this.replayFrames[this.replayFrames.length - 1].globalTime;
+        replayProgress = end > start ? clamp((this.replayPlaybackTime - start) / (end - start), 0, 1) : 1;
+      }
     }
     return {
       phase: this.phase,
@@ -4001,6 +4758,8 @@ export class CombatEngine {
       stunRemaining: f.stunTimer,
       flooredRemaining: f.flooredTimer,
       enragedRemaining: f.enragedTimer,
+      chargeRemaining: f.chargeTimer,
+      treadmillSpeedRemaining: f.treadmillSpeedTimer,
       flow: f.flow,
       blackAuraRemaining: f.blackAuraTimer,
       brokenHandAbilities: [...f.brokenHandAbilities],

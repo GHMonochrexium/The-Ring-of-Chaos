@@ -27,6 +27,8 @@ export function ClassPortrait({
             ? 'from-slate-950 via-zinc-900 to-slate-900'
             : fighterClass === 'sky_assassin'
             ? 'from-purple-950 via-slate-900 to-slate-950'
+            : fighterClass === 'momentumist'
+            ? 'from-blue-950 via-slate-950 to-sky-950/80'
             : 'from-emerald-950 via-slate-900 to-slate-950'
         } text-slate-200 ${className}`}
       >

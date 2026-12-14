@@ -1,4 +1,4 @@
-import { ArrowLeft, Swords, Target } from 'lucide-react';
+import { ArrowLeft, Swords, Target, Users } from 'lucide-react';
 import {
   CLASS_DEFINITIONS,
   DIFFICULTY_CONFIGS,
@@ -16,11 +16,15 @@ interface SetupScreenProps {
   p2Class: FighterClass;
   difficulty: Difficulty;
   dummyBehavior: DummyBehavior;
+  localPlayerName: string;
+  localSearchingCount: number;
+  localOnlineCount: number;
   onSelectMode: (m: GameMode) => void;
   onSelectP1: (c: FighterClass) => void;
   onSelectP2: (c: FighterClass) => void;
   onSelectDifficulty: (d: Difficulty) => void;
   onSelectDummyBehavior: (b: DummyBehavior) => void;
+  onChangeLocalPlayerName: (name: string) => void;
   onBack: () => void;
   onStartFight: () => void;
 }
@@ -31,6 +35,7 @@ const CLASSES: FighterClass[] = [
   'wrestler',
   'bone_breaker',
   'sky_assassin',
+  'momentumist',
 ];
 
 const DUMMY_CONFIGS: {
@@ -77,15 +82,20 @@ export function SetupScreen({
   p2Class,
   difficulty,
   dummyBehavior,
+  localPlayerName,
+  localSearchingCount,
+  localOnlineCount,
   onSelectMode,
   onSelectP1,
   onSelectP2,
   onSelectDifficulty,
   onSelectDummyBehavior,
+  onChangeLocalPlayerName,
   onBack,
   onStartFight,
 }: SetupScreenProps) {
   const isPractice = mode === 'practice';
+  const isLocal = mode === 'local';
 
   return (
     <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-950/86 backdrop-blur-xs p-4 sm:p-6 overflow-y-auto">
@@ -103,11 +113,19 @@ export function SetupScreen({
             </button>
             <div>
               <h2 className="font-display text-3xl font-extrabold text-white leading-none">
-                {isPractice ? 'Training Setup' : mode === 'ffa' ? 'Free-For-All Setup' : 'Match Setup'}
+                {isPractice
+                  ? 'Training Setup'
+                  : isLocal
+                  ? 'Local Multiplayer Setup'
+                  : mode === 'ffa'
+                  ? 'Free-For-All Setup'
+                  : 'Match Setup'}
               </h2>
               <p className="text-xs text-slate-400 mt-1">
                 {isPractice
                   ? 'Test combos, damage totals, and cooldowns with custom dummy behavior'
+                  : isLocal
+                  ? 'Search for another live player currently playing and searching for a local match'
                   : mode === 'ffa'
                   ? 'Battle 3 random class bots in a 4-way FFA. Choose bot difficulty and pick your fighter.'
                   : 'Choose AI difficulty and select your fighting class'}
@@ -128,6 +146,17 @@ export function SetupScreen({
                 }`}
               >
                 VS AI (1v1)
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectMode('local')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-sm whitespace-nowrap transition-colors cursor-pointer ${
+                  mode === 'local'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Local (2P Live)
               </button>
               <button
                 type="button"
@@ -156,14 +185,24 @@ export function SetupScreen({
             {/* Opponent / Dummy Class Selector */}
             <div className="flex items-center gap-2.5">
               <span className="text-xs text-slate-400 whitespace-nowrap">
-                {isPractice ? 'Dummy Class:' : mode === 'ffa' ? 'Opponents:' : 'AI Opponent:'}
+                {isPractice
+                  ? 'Dummy Class:'
+                  : isLocal
+                  ? 'Opponent:'
+                  : mode === 'ffa'
+                  ? 'Opponents:'
+                  : 'AI Opponent:'}
               </span>
-              {mode === 'ffa' ? (
+              {isLocal ? (
+                <div className="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-950/70 border border-emerald-500/60 text-emerald-300">
+                  Live Player ({localSearchingCount} Searching)
+                </div>
+              ) : mode === 'ffa' ? (
                 <div className="px-3 py-1.5 text-xs font-semibold rounded-md bg-emerald-950/70 border border-emerald-600/60 text-emerald-300">
-                  3 Random Bots ({difficulty.toUpperCase()})
+                  3 Random Bots ({difficulty.toUpperCase()}) · 5:00 Clock
                 </div>
               ) : (
-                <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-md">
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-md">
                   {CLASSES.map((cid) => (
                     <button
                       key={cid}
@@ -179,6 +218,8 @@ export function SetupScreen({
                             ? 'bg-slate-700 text-white'
                             : cid === 'sky_assassin'
                             ? 'bg-purple-600 text-white'
+                            : cid === 'momentumist'
+                            ? 'bg-gradient-to-r from-blue-600 to-slate-900 text-white border border-sky-400/60'
                             : 'bg-emerald-600 text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
@@ -192,9 +233,52 @@ export function SetupScreen({
           </div>
         </div>
 
-        {/* Difficulty OR Dummy Behavior Selection */}
+        {/* Difficulty OR Dummy Behavior OR Local Matchmaking */}
         <div className="py-5 border-b border-slate-800">
-          {isPractice ? (
+          {isLocal ? (
+            <>
+              <div className="text-xs font-semibold text-emerald-400 mb-3">
+                1. Local Matchmaking (Real Opponent)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                <div className="p-4 rounded-md border border-emerald-500/40 bg-slate-950/70 flex flex-col justify-between gap-2">
+                  <div>
+                    <div className="font-display text-xl font-bold text-white">
+                      Search for Live Opponent
+                    </div>
+                    <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                      Pairs you with another person currently playing Iron Ring Championship and searching for a Local Match. Both players fight in real time using their chosen class.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs font-mono-tabular pt-1">
+                    <span className="text-emerald-400 font-bold">
+                      {localSearchingCount} searching right now
+                    </span>
+                    <span aria-hidden="true" className="text-slate-700">·</span>
+                    <span className="text-slate-400">{localOnlineCount} players online</span>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-md border border-slate-800 bg-slate-950/70 flex flex-col justify-center gap-2">
+                  <label
+                    htmlFor="local-fighter-name"
+                    className="text-xs font-semibold text-slate-300"
+                  >
+                    Your Fighter Name (Shown to Opponent)
+                  </label>
+                  <input
+                    id="local-fighter-name"
+                    type="text"
+                    maxLength={16}
+                    value={localPlayerName}
+                    onChange={(e) => onChangeLocalPlayerName(e.target.value)}
+                    placeholder="Fighter"
+                    className="w-full px-3 py-2 rounded-md bg-slate-900 border border-slate-700 focus:border-emerald-400 focus:outline-none text-sm text-white font-medium"
+                  />
+                </div>
+              </div>
+            </>
+          ) : isPractice ? (
             <>
               <div className="text-xs font-semibold text-sky-400 mb-3">
                 1. Select Training Dummy Behavior
@@ -276,7 +360,7 @@ export function SetupScreen({
           <div className="text-xs font-semibold text-amber-400 mb-3">
             2. Select Your Class
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
             {CLASSES.map((cid) => {
               const def = CLASS_DEFINITIONS[cid];
               const selected = p1Class === cid;
@@ -284,6 +368,7 @@ export function SetupScreen({
               const isWrestler = cid === 'wrestler';
               const isBoneBreaker = cid === 'bone_breaker';
               const isSkyAssassin = cid === 'sky_assassin';
+              const isMomentumist = cid === 'momentumist';
 
               return (
                 <div
@@ -307,6 +392,8 @@ export function SetupScreen({
                         ? 'border-slate-300 bg-slate-800/85'
                         : isSkyAssassin
                         ? 'border-purple-500 bg-slate-800/80'
+                        : isMomentumist
+                        ? 'border-sky-400 bg-slate-800/85'
                         : 'border-emerald-500 bg-slate-800/80'
                       : 'border-slate-800 bg-slate-950/65 hover:border-slate-700'
                   }`}
@@ -364,6 +451,8 @@ export function SetupScreen({
                                   ? 'text-slate-200 font-semibold'
                                   : isSkyAssassin
                                   ? 'text-purple-400 font-semibold'
+                                  : isMomentumist
+                                  ? 'text-sky-400 font-semibold'
                                   : 'text-emerald-400 font-semibold'
                               }
                             >
@@ -386,7 +475,15 @@ export function SetupScreen({
         {/* Footer CTA */}
         <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="text-xs text-slate-300">
-            {isPractice ? (
+            {isLocal ? (
+              <>
+                Local Matchmaking:{' '}
+                <strong className="text-emerald-300">{localPlayerName || 'Fighter'}</strong>{' '}
+                ({CLASS_DEFINITIONS[p1Class].name}) vs{' '}
+                <strong className="text-white">Live Opponent</strong>{' '}
+                · {localSearchingCount} searching · {localOnlineCount} online
+              </>
+            ) : isPractice ? (
               <>
                 Training:{' '}
                 <strong className="text-white">{CLASS_DEFINITIONS[p1Class].name}</strong>{' '}
@@ -402,7 +499,7 @@ export function SetupScreen({
                 <strong className="text-white">{CLASS_DEFINITIONS[p1Class].name}</strong>{' '}
                 vs{' '}
                 <strong className="text-emerald-300">3 Random Bots ({difficulty.toUpperCase()} AI)</strong>{' '}
-                · 4-Way Free-For-All · Last Standing Wins!
+                · 5-Minute Clock · 4-Way Free-For-All · Last Standing Wins!
               </>
             ) : (
               <>
@@ -420,15 +517,31 @@ export function SetupScreen({
             type="button"
             onClick={onStartFight}
             className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3 rounded-md font-bold text-sm whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              isPractice
+              isLocal
+                ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                : isPractice
                 ? 'bg-sky-600 hover:bg-sky-500 text-white'
                 : mode === 'ffa'
                 ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
                 : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
             }`}
           >
-            {isPractice ? <Target className="w-4 h-4" /> : <Swords className="w-4 h-4" />}
-            <span>{isPractice ? 'ENTER PRACTICE' : mode === 'ffa' ? 'ENTER FFA BRAWL' : 'ENTER ARENA'}</span>
+            {isLocal ? (
+              <Users className="w-4 h-4" />
+            ) : isPractice ? (
+              <Target className="w-4 h-4" />
+            ) : (
+              <Swords className="w-4 h-4" />
+            )}
+            <span>
+              {isLocal
+                ? 'SEARCH FOR LOCAL MATCH'
+                : isPractice
+                ? 'ENTER PRACTICE'
+                : mode === 'ffa'
+                ? 'ENTER FFA BRAWL'
+                : 'ENTER ARENA'}
+            </span>
           </button>
         </div>
       </div>

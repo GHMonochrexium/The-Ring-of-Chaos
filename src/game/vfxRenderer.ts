@@ -1,14 +1,16 @@
 import {
   ARENA_LEFT_BOUND,
   ARENA_RIGHT_BOUND,
+  STAGE_WIDTH,
+} from './types.ts';
+import type {
   Camera2D,
   CombatCallout,
   ImpactFlash,
-  STAGE_WIDTH,
   ShockwaveRing,
   SlashEffect,
   VfxParticle,
-} from './types';
+} from './types.ts';
 
 export const VIRTUAL_HEIGHT = 680;
 export const FLOOR_VIRTUAL_Y = 552;
@@ -67,6 +69,7 @@ export function renderArenaBackground(
 
   // High-altitude sky & clouds layer when fighters smash through the arena roof
   const skyBlend = Math.max(0, Math.min(1, (-camera.y - 120) / 220));
+  const spaceBlend = Math.max(0, Math.min(1, (-camera.y - 520) / 380));
   if (skyBlend > 0.01) {
     ctx.save();
     ctx.globalAlpha = skyBlend;
@@ -80,6 +83,30 @@ export function renderArenaBackground(
     ctx.restore();
   }
 
+  // Deep starry outer space layer when launched toward the Moon
+  if (spaceBlend > 0.01) {
+    ctx.save();
+    ctx.globalAlpha = spaceBlend;
+    const spaceGrad = ctx.createLinearGradient(0, 0, 0, viewHeight);
+    spaceGrad.addColorStop(0, '#02040A');
+    spaceGrad.addColorStop(0.55, '#070D1F');
+    spaceGrad.addColorStop(1, '#0F1B3D');
+    ctx.fillStyle = spaceGrad;
+    ctx.fillRect(0, 0, viewWidth, viewHeight);
+
+    // Subtle twinkling stars across viewport
+    for (let i = 0; i < 65; i++) {
+      const sx = ((i * 239.7) % 100) / 100 * viewWidth;
+      const sy = ((i * 173.3) % 100) / 100 * viewHeight;
+      const twinkle = 0.4 + 0.6 * Math.abs(Math.sin(globalTime * (1.8 + (i % 5) * 0.4) + i));
+      ctx.fillStyle = i % 7 === 0 ? `rgba(147, 197, 253, ${twinkle})` : `rgba(248, 250, 252, ${twinkle})`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, (i % 3 === 0 ? 1.8 : 1.1), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   // Top contrast scrim for HUD readability
   const topScrim = ctx.createLinearGradient(0, 0, 0, viewHeight * 0.25);
   topScrim.addColorStop(0, 'rgba(6, 9, 17, 0.78)');
@@ -87,7 +114,7 @@ export function renderArenaBackground(
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, viewWidth, viewHeight * 0.25);
 
-  // World-space animated arena atmosphere (spotlights, ring ropes & corner turnbuckles, plus high-altitude clouds & roof beams)
+  // World-space animated arena atmosphere (spotlights, ring ropes & corner turnbuckles, plus high-altitude clouds, roof beams & Full Moon)
   ctx.save();
   ctx.translate(viewWidth / 2 + camera.shakeX, viewHeight / 2 + camera.shakeY);
   ctx.scale(totalScale, totalScale);
@@ -95,6 +122,9 @@ export function renderArenaBackground(
 
   if (skyBlend > 0.01) {
     drawSkyCloudsAndRoof(ctx, skyBlend, globalTime, FLOOR_VIRTUAL_Y);
+  }
+  if (spaceBlend > 0.01) {
+    drawLunarMoon(ctx, spaceBlend, camera.x, FLOOR_VIRTUAL_Y);
   }
 
   // Subtle overhead spotlight cones
@@ -186,6 +216,68 @@ function drawSkyCloudsAndRoof(
     ctx.ellipse(drift, cy - c.h * 0.14, c.w * 0.32, c.h * 0.46, 0, 0, Math.PI * 2);
     ctx.ellipse(drift + c.w * 0.25, cy + 5, c.w * 0.26, c.h * 0.34, 0, 0, Math.PI * 2);
     ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawLunarMoon(
+  ctx: CanvasRenderingContext2D,
+  spaceBlend: number,
+  cameraX: number,
+  floorY: number
+): void {
+  ctx.save();
+  ctx.globalAlpha = spaceBlend;
+  const moonX = cameraX * 0.4 + 440;
+  const moonY = floorY - 1380;
+  const radius = 195;
+
+  // Soft cosmic halo
+  const halo = ctx.createRadialGradient(moonX, moonY, radius * 0.6, moonX, moonY, radius * 2.1);
+  halo.addColorStop(0, 'rgba(191, 219, 254, 0.34)');
+  halo.addColorStop(0.5, 'rgba(59, 130, 246, 0.14)');
+  halo.addColorStop(1, 'rgba(15, 23, 42, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, radius * 2.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Moon disc
+  const moonGrad = ctx.createRadialGradient(
+    moonX - radius * 0.28,
+    moonY - radius * 0.25,
+    radius * 0.12,
+    moonX,
+    moonY,
+    radius
+  );
+  moonGrad.addColorStop(0, '#F8FAFC');
+  moonGrad.addColorStop(0.65, '#CBD5E1');
+  moonGrad.addColorStop(1, '#64748B');
+  ctx.fillStyle = moonGrad;
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Lunar craters
+  const craters = [
+    { dx: -52, dy: -36, r: 34 },
+    { dx: 48, dy: -56, r: 24 },
+    { dx: 18, dy: 38, r: 42 },
+    { dx: -74, dy: 46, r: 22 },
+    { dx: 84, dy: 16, r: 26 },
+  ];
+  for (const c of craters) {
+    ctx.fillStyle = 'rgba(71, 85, 105, 0.38)';
+    ctx.beginPath();
+    ctx.arc(moonX + c.dx, moonY + c.dy, c.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(241, 245, 249, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(moonX + c.dx, moonY + c.dy, c.r, Math.PI * 0.15, Math.PI * 0.95);
+    ctx.stroke();
   }
 
   ctx.restore();

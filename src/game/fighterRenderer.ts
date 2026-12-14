@@ -1,11 +1,11 @@
-import {
+import type {
   AfterimageGhost,
   AnimState,
   FighterClass,
   FighterState,
   GrappleCinematic,
   ReplayFighterFrame,
-} from './types';
+} from './types.ts';
 
 interface Vec2 {
   x: number;
@@ -130,6 +130,26 @@ function basePose(fighterClass: FighterClass): PoseAngles {
       knifeHandOpen: false,
     };
   }
+  if (fighterClass === 'momentumist') {
+    return {
+      hipY: -62,
+      hipX: 0,
+      torsoTilt: 0.26,
+      headTilt: -0.08,
+      leadShoulder: 1.02,
+      leadElbow: 1.42,
+      rearShoulder: -0.28,
+      rearElbow: 1.56,
+      leadHip: 0.52,
+      leadKnee: -0.58,
+      rearHip: -0.52,
+      rearKnee: -0.38,
+      squashX: 1,
+      squashY: 1,
+      bodyRotate: 0,
+      knifeHandOpen: false,
+    };
+  }
   return {
     hipY: -64,
     hipX: 0,
@@ -176,6 +196,7 @@ function computePose(
   const isWrestler = fighterClass === 'wrestler';
   const isBoneBreaker = fighterClass === 'bone_breaker';
   const isSkyAssassin = fighterClass === 'sky_assassin';
+  const isMomentumist = fighterClass === 'momentumist';
   const base = basePose(fighterClass);
   const p = { ...base };
   const progress = stateDuration > 0 ? clamp(stateTime / stateDuration, 0, 1) : 0;
@@ -280,10 +301,10 @@ function computePose(
           p.rearShoulder = lerp(base.rearShoulder, 1.62, Math.max(0, ext));
           p.rearElbow = lerp(base.rearElbow, 0.06, Math.max(0, ext));
         }
-      } else if (isWrestler || isBoneBreaker || isSkyAssassin) {
-        // Wrestler Quick Punch (2 HP) / Bone Breaker Quick Punch (4 HP) / Sky Assassin Height Punch (10-100 HP)
+      } else if (isWrestler || isBoneBreaker || isSkyAssassin || isMomentumist) {
+        // Wrestler Quick Punch (2 HP) / Bone Breaker (4 HP) / Sky Assassin (10-100 HP) / Momentumist (4-8 HP speed-scaled)
         p.knifeHandOpen = false;
-        p.torsoTilt += ext * (isSkyAssassin ? 0.28 : 0.2);
+        p.torsoTilt += ext * (isSkyAssassin || isMomentumist ? 0.28 : 0.2);
         p.hipX += ext * 10;
         if (subStep % 2 === 0) {
           p.leadShoulder = lerp(base.leadShoulder, isSkyAssassin && vy < -400 ? 0.65 : 1.56, Math.max(0, ext));
@@ -389,6 +410,19 @@ function computePose(
         p.rearKnee = -1.05;
         p.squashX = 0.92;
         p.squashY = 1.09;
+      } else if (isMomentumist) {
+        // CHARGE: kinetic speed burst coil with dark bluish-blackish aura
+        const flare = Math.sin(progress * Math.PI);
+        p.hipY = lerp(-62, -52, flare);
+        p.torsoTilt = lerp(0.26, -0.14, flare);
+        p.leadShoulder = lerp(1.0, -0.42, flare);
+        p.leadElbow = 1.65;
+        p.rearShoulder = lerp(-0.28, -0.58, flare);
+        p.rearElbow = 1.72;
+        p.leadHip = 0.62;
+        p.leadKnee = -0.78;
+        p.rearHip = -0.58;
+        p.rearKnee = -0.62;
       } else {
         // KARATE KICK: strong forward thrust kick
         const k = Math.max(0, ext);
@@ -487,22 +521,22 @@ function computePose(
           p.rearShoulder = lerp(0.4, 1.48, g);
           p.rearElbow = lerp(1.4, 0.28, g);
         }
-      } else if (isSkyAssassin) {
-        // EXTREMIAL DASH: sleek ultra-fast horizontal ninja dash
+      } else if (isSkyAssassin || isMomentumist) {
+        // EXTREMIAL DASH / MOMENTUMAL DASH: sleek ultra-fast horizontal dash
         const dash = Math.sin(progress * Math.PI);
         p.hipY = -54;
-        p.torsoTilt = lerp(0.24, 0.72, dash);
+        p.torsoTilt = lerp(0.26, 0.78, dash);
         p.headTilt = -0.35;
-        p.leadShoulder = -0.78;
-        p.leadElbow = 0.25;
+        p.leadShoulder = isMomentumist ? 1.45 : -0.78;
+        p.leadElbow = isMomentumist ? 0.18 : 0.25;
         p.rearShoulder = -0.95;
         p.rearElbow = 0.3;
         p.leadHip = 0.65;
         p.leadKnee = -0.95;
         p.rearHip = -0.82;
         p.rearKnee = -0.35;
-        p.squashX = 1.12;
-        p.squashY = 0.9;
+        p.squashX = 1.14;
+        p.squashY = 0.89;
       } else {
         // KNIFE STRIKE: rapid slicing shuto hand chop!
         p.knifeHandOpen = true;
@@ -632,6 +666,70 @@ function computePose(
         p.rearKnee = -1.25;
         p.squashX = 1 - pop * 0.1;
         p.squashY = 1 + pop * 0.1;
+      } else if (isMomentumist) {
+        // HUMAN TREADMILL: 2 punches -> uppercut -> axe kick -> 3s treadmill sprint -> throw
+        const gt =
+          grapple && grapple.phaseDuration > 0
+            ? clamp(grapple.timer / grapple.phaseDuration, 0, 1)
+            : progress;
+        const phase = grapple?.phase ?? 'TM_ENGAGE';
+        if (phase === 'TM_PUNCHES') {
+          const cyc = (gt * 2) % 1;
+          const idx = Math.floor(gt * 2);
+          const thrust = Math.sin(cyc * Math.PI);
+          p.torsoTilt = 0.28 + thrust * 0.14;
+          if (idx % 2 === 0) {
+            p.leadShoulder = lerp(0.85, 1.65, thrust);
+            p.leadElbow = lerp(1.6, 0.08, thrust);
+          } else {
+            p.rearShoulder = lerp(0.8, 1.68, thrust);
+            p.rearElbow = lerp(1.6, 0.08, thrust);
+          }
+        } else if (phase === 'TM_UPPERCUT') {
+          const up = Math.sin(clamp(gt * 1.15, 0, 1) * Math.PI);
+          p.hipY = -64 - up * 16;
+          p.torsoTilt = lerp(0.32, -0.24, up);
+          p.rearShoulder = lerp(0.35, 2.75, up);
+          p.rearElbow = lerp(1.45, 0.26, up);
+        } else if (phase === 'TM_AXE_KICK') {
+          if (gt < 0.42) {
+            const lift = easeOutCubic(gt / 0.42);
+            p.torsoTilt = lerp(0.1, -0.3, lift);
+            p.leadHip = lerp(0.4, 2.65, lift);
+            p.leadKnee = -0.15;
+          } else {
+            const chop = easeOutCubic((gt - 0.42) / 0.58);
+            p.torsoTilt = lerp(-0.3, 0.48, chop);
+            p.leadHip = lerp(2.65, 0.65, chop);
+            p.leadKnee = -0.08;
+          }
+        } else if (phase === 'TM_TREADMILL_RUN') {
+          const c = globalTime * 32;
+          const s = Math.sin(c);
+          const cos = Math.cos(c);
+          p.hipY = -60 + Math.abs(cos) * -4;
+          p.torsoTilt = 0.44;
+          p.leadHip = 0.22 + s * 0.85;
+          p.leadKnee = -0.45 - Math.max(0, -cos) * 0.85;
+          p.rearHip = 0.05 - s * 0.85;
+          p.rearKnee = -0.45 - Math.max(0, cos) * 0.85;
+          p.leadShoulder = -0.2 + s * 0.95;
+          p.leadElbow = 1.45;
+          p.rearShoulder = -0.2 - s * 0.95;
+          p.rearElbow = 1.45;
+        } else if (phase === 'TM_THROW_BOOST') {
+          p.torsoTilt = lerp(0.42, -0.32, easeOutCubic(gt));
+          p.leadShoulder = lerp(1.4, 2.45, gt);
+          p.leadElbow = 0.25;
+          p.rearShoulder = lerp(1.2, 2.3, gt);
+          p.rearElbow = 0.3;
+        } else {
+          const g = Math.max(0, strikeCurve(progress));
+          p.torsoTilt = lerp(0.24, 0.5, g);
+          p.hipX += g * 18;
+          p.leadShoulder = lerp(1.0, 1.66, g);
+          p.leadElbow = lerp(1.2, 0.14, g);
+        }
       } else {
         // COUNTER KICK: explosive high counter kick
         const ext = strikeCurve(progress);
@@ -812,6 +910,72 @@ function computePose(
         p.leadElbow = lerp(1.5, 0.05, Math.max(0, throwExt));
         p.rearShoulder = -0.45;
         p.rearElbow = 1.35;
+      } else if (isMomentumist) {
+        // OBLITERATION RAM: rewind coil -> 6x ram charge -> run up -> moon launch -> lunar axe kick
+        const gt =
+          grapple && grapple.phaseDuration > 0
+            ? clamp(grapple.timer / grapple.phaseDuration, 0, 1)
+            : progress;
+        const phase = grapple?.phase ?? 'OR_REWIND';
+        if (phase === 'OR_REWIND') {
+          p.hipY = -48;
+          p.torsoTilt = lerp(0.1, -0.22, easeOutCubic(gt));
+          p.leadHip = 0.78;
+          p.leadKnee = -1.25;
+          p.rearHip = -0.45;
+          p.rearKnee = -0.95;
+          p.leadShoulder = 1.15;
+          p.leadElbow = 1.45;
+          p.rearShoulder = -0.55;
+          p.rearElbow = 1.35;
+          p.squashX = 1.08;
+          p.squashY = 0.92;
+        } else if (phase === 'OR_RAM_CHARGE') {
+          p.hipY = -52;
+          p.torsoTilt = 0.84;
+          p.headTilt = -0.42;
+          p.leadShoulder = 1.52;
+          p.leadElbow = 0.12;
+          p.rearShoulder = -0.95;
+          p.rearElbow = 0.25;
+          p.leadHip = 0.72;
+          p.leadKnee = -0.95;
+          p.rearHip = -0.88;
+          p.rearKnee = -0.35;
+          p.squashX = 1.18;
+          p.squashY = 0.86;
+        } else if (phase === 'OR_RUN_UP') {
+          const c = globalTime * 28;
+          const s = Math.sin(c);
+          p.torsoTilt = 0.45;
+          p.leadHip = 0.2 + s * 0.75;
+          p.leadKnee = -0.6;
+          p.rearHip = -0.1 - s * 0.75;
+          p.rearKnee = -0.6;
+          p.leadShoulder = gt > 0.7 ? 2.45 : -0.2 + s * 0.85;
+          p.leadElbow = gt > 0.7 ? 0.2 : 1.35;
+        } else if (phase === 'OR_MOON_LAUNCH') {
+          p.hipY = -60;
+          p.torsoTilt = -0.22;
+          p.leadHip = lerp(0.5, 2.35, gt);
+          p.leadKnee = -0.22;
+          p.leadShoulder = 2.05;
+          p.leadElbow = 0.35;
+        } else if (phase === 'OR_MOON_AXE_KICK') {
+          if (gt < 0.35) {
+            const lift = easeOutCubic(gt / 0.35);
+            p.torsoTilt = lerp(-0.15, -0.34, lift);
+            p.leadHip = lerp(1.5, 2.75, lift);
+            p.leadKnee = -0.1;
+          } else {
+            const chop = easeOutCubic((gt - 0.35) / 0.65);
+            p.torsoTilt = lerp(-0.34, 0.54, chop);
+            p.leadHip = lerp(2.75, 0.68, chop);
+            p.leadKnee = -0.06;
+          }
+        } else {
+          p.torsoTilt = 0.32;
+        }
       } else {
         // Karate ENRAGEMENT activation power-up stance
         const flare = Math.sin(progress * Math.PI);
@@ -990,8 +1154,8 @@ function drawStickSegment(
   bx: number,
   by: number,
   thickness: number,
-  fill: string,
-  outline: string
+  fill: string | CanvasGradient,
+  outline: string | CanvasGradient
 ): void {
   ctx.save();
   ctx.lineCap = 'round';
@@ -1028,12 +1192,28 @@ function drawFighterBody(
   const isWrestler = fighterClass === 'wrestler';
   const isBoneBreaker = fighterClass === 'bone_breaker';
   const isSkyAssassin = fighterClass === 'sky_assassin';
+  const isMomentumist = fighterClass === 'momentumist';
   ctx.save();
   ctx.globalAlpha = alpha;
 
-  // Boxer = Red, Karate = White, Wrestler = Blue, Bone Breaker = Black w/ White Eyes, Sky Assassin = Deep Purple w/ Black Eyes
-  const stickFill =
+  let momentumGrad: CanvasGradient | null = null;
+  let momentumRearGrad: CanvasGradient | null = null;
+  if (isMomentumist && !tintOverride) {
+    momentumGrad = ctx.createLinearGradient(0, -135, 0, 5);
+    momentumGrad.addColorStop(0, '#2563EB');
+    momentumGrad.addColorStop(0.45, '#1E3A8A');
+    momentumGrad.addColorStop(1, '#070B14');
+
+    momentumRearGrad = ctx.createLinearGradient(0, -135, 0, 5);
+    momentumRearGrad.addColorStop(0, '#1D4ED8');
+    momentumRearGrad.addColorStop(0.5, '#0F172A');
+    momentumRearGrad.addColorStop(1, '#03060C');
+  }
+
+  // Boxer = Red, Karate = White, Wrestler = Blue, Bone Breaker = Black w/ White Eyes, Sky Assassin = Deep Purple w/ Black Eyes, Momentumist = Blue/Black Gradient w/ White Eyes
+  const stickFill: string | CanvasGradient =
     tintOverride ??
+    momentumGrad ??
     (isBoxer
       ? '#EF4444'
       : isWrestler
@@ -1043,8 +1223,9 @@ function drawFighterBody(
       : isSkyAssassin
       ? '#6B21A8'
       : '#F8FAFC');
-  const stickRear =
+  const stickRear: string | CanvasGradient =
     tintOverride ??
+    momentumRearGrad ??
     (isBoxer
       ? '#B91C1C'
       : isWrestler
@@ -1055,7 +1236,8 @@ function drawFighterBody(
       ? '#4C1D95'
       : '#CBD5E1');
   const outline =
-    tintOverride ?? (isBoneBreaker ? '#475569' : isSkyAssassin ? '#1E1035' : '#070B14');
+    tintOverride ??
+    (isBoneBreaker ? '#475569' : isSkyAssassin ? '#1E1035' : isMomentumist ? '#0F172A' : '#070B14');
 
   ctx.scale(pose.squashX, pose.squashY);
   if (pose.bodyRotate !== 0) {
@@ -1206,11 +1388,11 @@ function drawFighterBody(
       ctx.stroke();
     }
 
-    // Minimal expressive stickman eyes (Bone Breaker = white eyes, Sky Assassin = black eyes)
+    // Minimal expressive stickman eyes (Bone Breaker & Momentumist = white eyes, Sky Assassin = black eyes)
     if (animState === 'HIT' || animState === 'DEFEAT') {
       ctx.strokeStyle = isSkyAssassin
         ? '#050508'
-        : isBoxer || isWrestler || isBoneBreaker
+        : isBoxer || isWrestler || isBoneBreaker || isMomentumist
         ? '#FFFFFF'
         : '#0F172A';
       ctx.lineWidth = 2;
@@ -1220,10 +1402,10 @@ function drawFighterBody(
       ctx.moveTo(4, 2);
       ctx.lineTo(10, -2);
       ctx.stroke();
-    } else if (isBoneBreaker) {
+    } else if (isBoneBreaker || isMomentumist) {
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.ellipse(6.8, -1.2, 3.2, 2.2, -0.18, 0, Math.PI * 2);
+      ctx.ellipse(6.8, -1.2, 3.3, 2.2, -0.18, 0, Math.PI * 2);
       ctx.fill();
     } else if (isSkyAssassin) {
       ctx.fillStyle = '#050508';
@@ -1390,6 +1572,59 @@ function drawBlackAura(
   ctx.restore();
 }
 
+function drawMomentumAura(
+  ctx: CanvasRenderingContext2D,
+  globalTime: number,
+  intensity: number
+): void {
+  ctx.save();
+  const pulse = 0.9 + Math.sin(globalTime * 16) * 0.14;
+  const gGrad = ctx.createRadialGradient(0, -4, 6, 0, -4, 70 * pulse);
+  gGrad.addColorStop(0, `rgba(2, 6, 23, ${0.86 * intensity})`);
+  gGrad.addColorStop(0.5, `rgba(30, 58, 138, ${0.65 * intensity})`);
+  gGrad.addColorStop(1, 'rgba(37, 99, 235, 0)');
+  ctx.fillStyle = gGrad;
+  ctx.beginPath();
+  ctx.ellipse(0, -2, 70 * pulse, 18 * pulse, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let layer = 0; layer < 2; layer++) {
+    const inner = layer === 1;
+    const count = inner ? 7 : 10;
+    ctx.beginPath();
+    for (let i = 0; i <= count; i++) {
+      const t = i / count;
+      const angle = Math.PI + t * Math.PI;
+      const bx = Math.cos(angle) * (inner ? 26 : 45);
+      const hMod = Math.sin(t * Math.PI);
+      const flick = Math.sin(globalTime * (inner ? 20 : 14) + i * 1.8) * 15;
+      const fy = -10 - hMod * (inner ? 118 : 158) - flick;
+      if (i === 0) ctx.moveTo(bx, 0);
+      else {
+        const pt = (i - 0.5) / count;
+        const cx = Math.cos(Math.PI + pt * Math.PI) * (inner ? 35 : 54);
+        ctx.quadraticCurveTo(cx, fy - 16, bx, fy);
+      }
+    }
+    ctx.lineTo(inner ? 26 : 45, 0);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(0, 0, 0, -166);
+    if (inner) {
+      grad.addColorStop(0, `rgba(37, 99, 235, ${0.62 * intensity})`);
+      grad.addColorStop(0.65, `rgba(30, 58, 138, ${0.42 * intensity})`);
+      grad.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    } else {
+      grad.addColorStop(0, `rgba(2, 6, 23, ${0.84 * intensity})`);
+      grad.addColorStop(0.65, `rgba(29, 78, 216, ${0.38 * intensity})`);
+      grad.addColorStop(1, 'rgba(29, 78, 216, 0)');
+    }
+    ctx.fillStyle = grad;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 function drawStunOrbit(ctx: CanvasRenderingContext2D, globalTime: number): void {
   ctx.save();
   for (let i = 0; i < 3; i++) {
@@ -1438,7 +1673,8 @@ export function renderFighter2D(
   fighter: FighterState | ReplayFighterFrame,
   floorScreenY: number,
   globalTime: number,
-  showYouIndicator = true
+  showYouIndicator = true,
+  youSlot: 'p1' | 'p2' | 'p3' | 'p4' = 'p1'
 ): void {
   const teamColor: 'red' | 'blue' = fighter.fighterClass === 'boxer' ? 'red' : 'blue';
 
@@ -1500,6 +1736,15 @@ export function renderFighter2D(
   const blackAuraRatio = clamp(fighter.blackAuraTimer / 2, 0, 1);
   if (blackAuraRatio > 0 && fighter.animState !== 'DEFEAT') {
     drawBlackAura(ctx, globalTime, Math.min(1, 0.6 + blackAuraRatio * 0.45));
+  }
+
+  const momentumAuraRatio = clamp(
+    Math.max(fighter.chargeTimer / 5, fighter.treadmillSpeedTimer / 6),
+    0,
+    1
+  );
+  if (momentumAuraRatio > 0 && fighter.animState !== 'DEFEAT') {
+    drawMomentumAura(ctx, globalTime, Math.min(1, 0.65 + momentumAuraRatio * 0.4));
   }
 
   if (fighter.animState === 'ABILITY_3_STANCE') {
@@ -1588,8 +1833,8 @@ export function renderFighter2D(
     ctx.restore();
   }
 
-  // Floating "YOU" indicator above Player 1
-  if (showYouIndicator && fighter.slot === 'p1' && fighter.animState !== 'DEFEAT') {
+  // Floating "YOU" indicator above local player
+  if (showYouIndicator && fighter.slot === youSlot && fighter.animState !== 'DEFEAT') {
     const bob = Math.sin(globalTime * 4.5) * 3;
     const tagY =
       (fighter.animState === 'STUNNED' ? -186 : -168) + bob;
@@ -1637,7 +1882,7 @@ export function renderFighter2D(
     ctx.restore();
   }
 
-  // Floor ring indicator matching Red Boxer / White Karate / Blue Wrestler / Black Bone Breaker / Purple Sky Assassin
+  // Floor ring indicator matching Red Boxer / White Karate / Blue Wrestler / Black Bone Breaker / Purple Sky Assassin / Blue-Black Momentumist
   ctx.save();
   ctx.strokeStyle =
     fighter.fighterClass === 'boxer'
@@ -1648,6 +1893,8 @@ export function renderFighter2D(
       ? 'rgba(148, 163, 184, 0.7)'
       : fighter.fighterClass === 'sky_assassin'
       ? 'rgba(168, 85, 247, 0.82)'
+      : fighter.fighterClass === 'momentumist'
+      ? 'rgba(37, 99, 235, 0.84)'
       : 'rgba(248, 250, 252, 0.72)';
   ctx.lineWidth = 2.5;
   ctx.beginPath();
@@ -1676,6 +1923,8 @@ export function renderPreviewFighter2D(
       ? 'rgba(148, 163, 184, 0.22)'
       : fighterClass === 'sky_assassin'
       ? 'rgba(147, 51, 234, 0.28)'
+      : fighterClass === 'momentumist'
+      ? 'rgba(37, 99, 235, 0.3)'
       : 'rgba(226, 232, 240, 0.2)'
   );
   bg.addColorStop(1, 'rgba(9, 13, 22, 0.95)');
@@ -1705,6 +1954,10 @@ export function renderPreviewFighter2D(
     previewAnim = 'ABILITY_2';
     sTime = cycle - 3.1;
     sDur = 0.7;
+  }
+
+  if (fighterClass === 'momentumist' && cycle > 2.4) {
+    drawMomentumAura(ctx, globalTime, 0.75);
   }
 
   const pose = computePose(previewAnim, fighterClass, sTime, sDur, 0, globalTime, 0);
