@@ -1159,7 +1159,6 @@ export class CombatEngine {
             f.invulnTimer = 0.24;
             f.hitsDeliveredInMove = 0;
             f.vx = dashDir * 1380;
-            if (!isGrounded) f.vy = 0;
             this.spawnFlash(f.x, f.y + 64, 40, '#9333EA', 7);
             this.spawnDust(f.x, f.y, 6);
             audioEngine.playDodge();
@@ -1405,7 +1404,7 @@ export class CombatEngine {
   private applyGravityAndBounds(f: FighterState, dt: number): void {
     f.x += f.vx * dt;
     const airDashHover =
-      (f.fighterClass === 'sky_assassin' || f.fighterClass === 'momentumist') &&
+      f.fighterClass === 'momentumist' &&
       f.animState === 'ABILITY_2';
     if (!airDashHover && (f.y > 0 || f.vy !== 0)) {
       f.y += f.vy * dt;
